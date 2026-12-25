@@ -546,6 +546,12 @@ func (s *AccountService) createSessionTx(tx *gorm.DB, accountID int64, info apiw
 		cv := info.ClientVersion
 		clientVersion = &cv
 	}
+	// V0051 enforces a single active (revoked_at IS NULL) session per account.
+	if err := tx.Model(&model.AuthSession{}).
+		Where("account_id = ? AND revoked_at IS NULL", accountID).
+		Update("revoked_at", nowMs).Error; err != nil {
+		return "", fmt.Errorf("revoke existing auth_sessions: %w", err)
+	}
 	sess := model.AuthSession{
 		ID:              sessID,
 		AccountID:       accountID,
