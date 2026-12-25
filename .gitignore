@@ -1,0 +1,8 @@
+/server
+*.exe
+*.test
+*.out
+*.db
+config.yaml
+.env
+.DS_Store
