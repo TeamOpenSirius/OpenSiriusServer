@@ -1,41 +1,68 @@
-# OpenSiriusServer
+# OpenSirius Server
 
-[English](README.md) | 简体中文
+[![CI](https://github.com/TeamOpenSirius/OpenSiriusServer/actions/workflows/ci.yml/badge.svg)](https://github.com/TeamOpenSirius/OpenSiriusServer/actions/workflows/ci.yml)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-面向 *World Dai Star: Yume no Stellarium* 协议兼容性与归档研究的开源 Go 核心服务端。
+[English](README.md)
 
-本项目既支持作为独立服务运行（`cmd/server`），也支持作为 Go 库（`pkg/...`）被下游部署项目导入，以便扩展自定义后台管理、账号迁移校验或平台集成逻辑。
+《World Dai Star：梦之星云》（*ワールドダイスター 夢のステラリウム* / Yumeste）的非官方开源 Go 核心服务端实现。
 
-## 免责声明与使用限制
+OpenSirius Server 是一个面向协议分析、数据结构研究、后端实现与归档兼容性研究的游戏服务端项目。既可以独立运行（`cmd/server`），也可以作为 Go 库（`pkg/...`）被下游部署仓库引入，按需挂载专有管理接口、迁移门控或平台集成。
 
-> **重要提示 — 使用本仓库前请务必阅读**
->
-> 本项目**仅限用于学习、归档研究与技术交流用途**。
+> [!IMPORTANT]
+> 本项目不是官方服务器，也不保证完整复刻官方在线服务。当前 v2 分支处于从旧版 C# 研究服向 Go 全量迁移的阶段，已完成路由 1:1 覆盖、协议对齐与全仓编译校验；后续还需要与旧版 C# 服务端进行对拍测试，并逐步补齐各业务模块的细节与边界逻辑。
 
-访问、下载、编译或使用本代码库的任何部分，即表示您同意遵守以下限制：
+## 特性
 
-1. **禁止商业行为**：严禁将本项目（全部或部分）用于任何商业用途、变现、收费服务或任何以营利为目的的活动。
-2. **禁止公开架设服务**：严禁使用本项目公开架设服务器、运营非官方在线服务，或向第三方玩家提供公开访问与联机服务。
-3. **禁止侵害原游戏厂商利益**：严禁任何损害或侵犯原游戏发行商、开发商及版权方合法权益、知识产权或商业利益的行为。
-4. **非官方项目 / 不含版权资产**：本项目为独立、非官方的技术研究项目，与原游戏官方及版权方无任何关联。本仓库不提供、不分发任何受版权保护的游戏客户端、美术、音频或官方专有数据资产。
-5. **责任自负**：使用者须自行确保其使用行为符合所在地法律法规。因违反上述条款而产生的任何滥用行为及法律后果，均由使用者自行承担，项目作者与贡献者不承担任何责任。
-
-## 技术栈
-
-- **HTTP API**：`gin`
-- **数据库**：`gorm` + `pgx/v5`（PostgreSQL）
-- **日志**：`zap`
-- **主数据（MasterData）**：[`github.com/TeamOpenSirius/MasterGory`](https://github.com/TeamOpenSirius/MasterGory)
-- **实时通信（Realtime Hubs）**：[`github.com/TeamOpenSirius/MagicGonion`](https://github.com/TeamOpenSirius/MagicGonion)
+- **HTTP API**：Go 1.25+ + [Gin](https://github.com/gin-gonic/gin)（覆盖 41 个游戏 Controller、397 条路由绑定）
+- **持久化**：PostgreSQL（[GORM](https://gorm.io) + `pgx/v5`），内嵌复用 78 个 SQL 迁移脚本（`pkg/db/migrations/`）
+- **日志**：[Zap](https://github.com/uber-go/zap) 结构化日志
+- **线协议**：`application/vnd.msgpack` 5 段式响应流（`faults` / `payload` / `updates` / `deletes` / `effects`）与 MessagePack-CSharp 3.x `Lz4Block` / `Lz4BlockArray` 编解码（`pkg/apiwire`）
+- **协议与主数据模型**：自动生成的强类型枚举、模型、`[Union]` 多态与 `MasterDatabase`（`pkg/protocol`）
+- **MasterData**：基于 [`github.com/TeamOpenSirius/MasterGory`](https://github.com/TeamOpenSirius/MasterGory)，支持无锁原子热更新（`pkg/masterdata`）
+- **实时服务**：基于 [`github.com/TeamOpenSirius/MagicGonion`](https://github.com/TeamOpenSirius/MagicGonion)（gRPC + MessagePack StreamingHub：`ICommonHub`、`ICircleHub`、`IMultiLiveHub`）
+- **可组合扩展**：`pkg/server.App` 提供 `UseHTTPMiddleware`、`MountHTTPRoutes`、`UseHubFilters`、`RegisterHub`、`RegisterWorker` 扩展点，专有逻辑与开源核心完全解耦
 
 ## 目录结构
 
-- `cmd/server/` — 独立运行的开源服务端入口
-- `pkg/protocol/` — 生成的游戏协议类型、联合类型（unions）、MasterMemory 数据库结构与 StreamingHub 常量（不包含专有内部 API）
-- `pkg/apiwire/` — 5 段式 MessagePack 响应流编码器（`faults`、`payload`、`updates`、`deletes`、`effects`）
-- `pkg/config/` — 核心服务端 YAML / 环境变量配置
-- `pkg/core/` — 共享基础设施（Zap 日志、时钟）
-- `pkg/db/` — PostgreSQL / GORM 连接配置
-- `pkg/masterdata/` — 基于 `MasterGory` 的无锁 `MasterDatabase` 存储
-- `pkg/server/` — 可组合的 `App` 运行时，提供 HTTP 中间件、路由挂载及 MagicGonion Hub 过滤器扩展钩子
-- `internal/` — 内部核心游戏领域处理器（handlers）、服务（services）、实时 Hub、数据模型（models）及后台任务（background workers）
+```text
+.
+├── cmd/server/           # 独立开源服务端入口
+├── pkg/                  # 导出的可复用核心包
+│   ├── apiwire/          # 5 段式 MessagePack 编码、请求解析、LZ4
+│   ├── auth/             # 会话鉴权中间件与 Principal 辅助
+│   ├── config/           # 核心 YAML 配置
+│   ├── core/             # Zap 日志与 JST 游戏时钟
+│   ├── db/               # PostgreSQL GORM 连接与 78 个内嵌 SQL 迁移
+│   ├── masterdata/       # 基于 MasterGory 的无锁 MasterDatabase 存储
+│   ├── model/            # 共享 GORM 持久化模型
+│   ├── protocol/         # 生成的 MessagePack 模型、枚举、Union、MasterDatabase、Hub 常量
+│   └── server/           # 可组合 App 运行时（HTTP + MagicGonion + 扩展钩子）
+└── internal/             # 核心游戏业务实现
+    ├── handler/          # Gin HTTP 路由处理器
+    ├── service/          # 领域服务层
+    ├── realtime/         # MagicGonion StreamingHub 实现
+    ├── model/            # 预留内部模型
+    └── worker/           # 预留后台维护任务
+```
+
+## 快速开始
+
+```bash
+git clone https://github.com/TeamOpenSirius/OpenSiriusServer.git
+cd OpenSiriusServer
+go mod download
+go build -o opensirius-server ./cmd/server
+./opensirius-server -config config.yaml
+```
+
+编译检查：
+
+```bash
+go vet ./...
+go build ./...
+```
+
+## 开源协议
+
+本项目基于 **GNU General Public License v3.0 (GPLv3)** 协议开源。完整条款见 [LICENSE](LICENSE)。
