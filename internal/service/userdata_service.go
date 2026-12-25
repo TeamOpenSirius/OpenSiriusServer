@@ -44,7 +44,7 @@ func (s *UserDataService) BuildMasterDataManifest() *protocol.MasterDataManifest
 		Uri:              "mastermemory.db",
 		SasToken:         "",
 		Version:          "1.0.0-oss",
-		PublishTimestamp: s.c.Clock.NowUTC().Unix(),
+		PublishTimestamp: s.c.Clock.NowUTC().UnixMilli(),
 	}
 }
 
