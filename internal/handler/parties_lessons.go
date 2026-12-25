@@ -82,12 +82,12 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			writeInventoryBoolResult(c, res, err)
 		})
 
-		parties.POST("/:srcOrder/CopyTo/:destOrder", func(c *gin.Context) {
+		parties.POST("/:uPartyId/CopyTo/:destOrder", func(c *gin.Context) {
 			p, ok := MustPrincipal(c)
 			if !ok {
 				return
 			}
-			src, sok := parseRouteInt32AllowZero(c, "srcOrder")
+			src, sok := parseRouteInt32AllowZero(c, "uPartyId")
 			dst, dok := parseRouteInt32AllowZero(c, "destOrder")
 			qSrc, qsok := parseRequiredQueryInt32(c, "srcOrder")
 			qDst, qdok := parseRequiredQueryInt32(c, "destOrder")

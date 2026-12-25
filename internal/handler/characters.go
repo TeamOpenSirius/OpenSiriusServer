@@ -61,12 +61,12 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 			writeInventoryBoolResult(c, res, err)
 		})
 
-		chars.POST("/:characterMasterId/ReleaseSideStory", func(c *gin.Context) {
+		chars.POST("/:characterId/ReleaseSideStory", func(c *gin.Context) {
 			p, ok := MustPrincipal(c)
 			if !ok {
 				return
 			}
-			routeID, ok := parseRouteID(c, "characterMasterId")
+			routeID, ok := parseRouteID(c, "characterId")
 			queryID, qok := parseRequiredQueryID(c, "characterMasterId")
 			order, ook := parseRequiredQueryInt32(c, "order")
 			if !ok || !qok || !ook || routeID != queryID ||
