@@ -1,0 +1,354 @@
+package handler
+
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/apiwire"
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/gin-gonic/gin"
+)
+
+// RegisterGachaShopRoutes registers Gachas, Shops, FlashSale, and Roulettes endpoints.
+func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
+	reqAuth := auth.RequireSession(svc.DB)
+
+	// ---- GachasController (api/Gachas) ----
+	g := r.Group("/api/Gachas", reqAuth)
+	g.GET("", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		res := svc.GetAvailableGachas(c.Request.Context(), p.AccountID)
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+	})
+
+	charLineup := func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, _ := strconv.ParseInt(c.Query("gachaMasterId"), 10, 64)
+		res, err := svc.GetGachaCharacterLineup(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+	}
+	g.GET("/CharacterLineup/:operationId", charLineup)
+	g.POST("/CharacterLineup/:operationId", charLineup)
+
+	posterLineup := func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, _ := strconv.ParseInt(c.Query("gachaMasterId"), 10, 64)
+		res, err := svc.GetGachaPosterLineup(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+	}
+	g.GET("/PosterLineup/:operationId", posterLineup)
+	g.POST("/PosterLineup/:operationId", posterLineup)
+
+	histories := func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		ctVal, _ := strconv.Atoi(c.Query("cardType"))
+		res, err := svc.GetGachaHistories(c.Request.Context(), p.AccountID, protocol.GachaCardTypes(ctVal))
+		if err != nil {
+			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+	}
+	g.GET("/GetGachaHistories", histories)
+	g.POST("/GetGachaHistories", histories)
+
+	getSelected := func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Param("gachaMasterId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaMasterId")
+			return
+		}
+		if q := c.Query("gachaMasterId"); q != "" {
+			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
+				WriteFault(c, http.StatusBadRequest, 400, "mismatched gachaMasterId")
+				return
+			}
+		}
+		res, err := svc.GetGachaSelectedThings(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+	}
+	g.GET("/:gachaMasterId/SelectedThings", getSelected)
+	g.POST("/:gachaMasterId/SelectedThings", getSelected)
+
+	g.POST("/:gachaMasterId/SetSelectedThings", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Param("gachaMasterId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaMasterId")
+			return
+		}
+		if q := c.Query("gachaMasterId"); q != "" {
+			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
+				WriteFault(c, http.StatusBadRequest, 400, "mismatched gachaMasterId")
+				return
+			}
+		}
+		payload, err := apiwire.ReadRequest[protocol.SetSelectedThingsPayload](c)
+		if err != nil || payload.GachaThingIds == nil {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			return
+		}
+		res, err := svc.SetGachaSelectedThings(c.Request.Context(), p.AccountID, id, payload.GachaThingIds)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
+	})
+
+	g.POST("/Roll/:routeGachaDetailMasterId", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		rid, err := strconv.ParseInt(c.Param("routeGachaDetailMasterId"), 10, 64)
+		qid, qerr := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
+		if err != nil || qerr != nil || rid <= 0 || qid <= 0 || rid != qid {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			return
+		}
+		res, err := svc.RollGacha(c.Request.Context(), p.AccountID, rid)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
+	})
+
+	g.POST("/ReRoll", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			return
+		}
+		res, err := svc.RollGacha(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
+	})
+
+	g.POST("/GetReRollGachaResults", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			return
+		}
+		res, err := svc.GetReRollGachaResults(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+	})
+
+	g.POST("/DecideReRollGacha", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			return
+		}
+		okRes, err := svc.DecideReRollGacha(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: okRes}, []any{}, []any{}, []any{})
+	})
+
+	// ---- ShopsController (api/Shops) ----
+	s := r.Group("/api/Shops", reqAuth)
+	s.POST("/ExchangeMusicScore/:mLiveId", func(c *gin.Context) {
+		id, err := strconv.ParseInt(c.Param("mLiveId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid mLiveId")
+			return
+		}
+		if q := c.Query("mLiveId"); q != "" {
+			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
+				WriteFault(c, http.StatusBadRequest, 400, "mismatched mLiveId")
+				return
+			}
+		}
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ExchangeShopThings", func(c *gin.Context) {
+		if _, err := apiwire.ReadRequest[[]protocol.ExchangeShopThingPayload](c); err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			return
+		}
+		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ExchangeShopThing/:mExchangeShopThingId/:quantity", func(c *gin.Context) {
+		tid, err1 := strconv.ParseInt(c.Param("mExchangeShopThingId"), 10, 64)
+		qty, err2 := strconv.Atoi(c.Param("quantity"))
+		if err1 != nil || err2 != nil || tid <= 0 || qty <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid parameters")
+			return
+		}
+		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ExchangePermanentMarketThing/:permanentMarketThingMasterId", func(c *gin.Context) {
+		mid, err := strconv.ParseInt(c.Param("permanentMarketThingMasterId"), 10, 64)
+		qty, qerr := strconv.Atoi(c.Query("quantity"))
+		if err != nil || qerr != nil || mid <= 0 || qty <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid parameters")
+			return
+		}
+		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ExchangeMarketThings", func(c *gin.Context) {
+		if _, err := apiwire.ReadRequest[[]int32](c); err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			return
+		}
+		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ExchangeMarketThing/:routeFrameNumber", func(c *gin.Context) {
+		fn, err := strconv.Atoi(c.Param("routeFrameNumber"))
+		if err != nil || fn <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid frame number")
+			return
+		}
+		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/RefreshMarketWithJewel", func(c *gin.Context) {
+		WriteOK(c, svc.EmptyMarketResult(), []any{}, []any{}, []any{})
+	})
+
+	s.POST("/GetOrRefreshMarket", func(c *gin.Context) {
+		WriteOK(c, svc.EmptyMarketResult(), []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ViewPage", func(c *gin.Context) {
+		WriteOK(c, svc.EmptyShopView(), []any{}, []any{}, []any{})
+	})
+
+	s.POST("/UpdateLastViewedAt", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		payload, err := apiwire.ReadRequest[protocol.UpdateLastViewedAtPayload](c)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			return
+		}
+		if err := svc.UpdateShopLastViewedAt(c.Request.Context(), p.AccountID, payload); err != nil {
+			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			return
+		}
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/Purchase", func(c *gin.Context) {
+		payload, err := apiwire.ReadRequest[protocol.PurchaseItemPayload](c)
+		if err != nil || payload.MJewelShopItemId <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			return
+		}
+		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	s.POST("/ExchangeMusic/:routeMusicMasterId", func(c *gin.Context) {
+		rid, err := strconv.ParseInt(c.Param("routeMusicMasterId"), 10, 64)
+		qid, qerr := strconv.ParseInt(c.Query("mMusicId"), 10, 64)
+		if err != nil || qerr != nil || rid <= 0 || qid <= 0 || rid != qid {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid mMusicId")
+			return
+		}
+		WriteOK(c, &protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+	})
+
+	// ---- FlashSaleController (api/FlashSale) ----
+	fs := r.Group("/api/FlashSale", reqAuth)
+	fs.POST("/ReadFlashSaleStage", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		payload, err := apiwire.ReadRequest[protocol.FlashSaleReadStagePayload](c)
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			return
+		}
+		if err := svc.MarkFlashSaleStagesRead(c.Request.Context(), p.AccountID, payload.ReadFlashSaleStageIds); err != nil {
+			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			return
+		}
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+	})
+
+	// ---- RoulettesController (api/Roulettes) ----
+	ro := r.Group("/api/Roulettes", reqAuth)
+	ro.POST("/Roll", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		mid, err := strconv.ParseInt(c.Query("mRouletteId"), 10, 64)
+		cnt, cerr := strconv.Atoi(c.Query("rollCount"))
+		if err != nil || cerr != nil || mid <= 0 || cnt <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid roulette parameters")
+			return
+		}
+		res, err := svc.RollRoulette(c.Request.Context(), p.AccountID, mid, int32(cnt))
+		if err != nil {
+			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			return
+		}
+		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
+	})
+}

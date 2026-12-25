@@ -9,6 +9,9 @@ import (
 	"time"
 
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/handler"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/realtime"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/config"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/core"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
@@ -25,6 +28,7 @@ type Deps struct {
 	Logger     *zap.Logger
 	DB         *gorm.DB
 	MasterData *masterdata.Store
+	Services   *service.Container
 }
 
 // RouteMounter registers additional HTTP routes on the shared Gin engine.
@@ -72,14 +76,19 @@ func NewApp(cfg config.Config) (*App, error) {
 		}
 	}
 
-	return &App{
+	app := &App{
 		deps: &Deps{
 			Config:     cfg,
 			Logger:     logger,
 			DB:         gdb,
 			MasterData: mdStore,
+			Services:   service.NewContainer(cfg, logger, gdb, mdStore),
 		},
-	}, nil
+	}
+	realtime.RegisterAllHubs(app.deps.Services, func(hub *magicgonion.HubBuilder) {
+		app.RegisterHub(hub)
+	})
+	return app, nil
 }
 
 // Deps returns the core dependencies for downstream inspection or wiring.
@@ -129,6 +138,8 @@ func (a *App) BuildRouter() *gin.Engine {
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
+
+	handler.RegisterAllRoutes(r, a.deps.Services)
 
 	for _, mount := range a.routeMounters {
 		mount(r, a.deps)
