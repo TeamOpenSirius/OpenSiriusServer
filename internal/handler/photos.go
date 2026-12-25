@@ -1,8 +1,9 @@
 package handler
 
 import (
-	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -16,84 +17,322 @@ import (
 // RegisterPhotosRoutes registers Photo, Photos, and PhotoContent endpoints.
 func RegisterPhotosRoutes(r *gin.Engine, svc *service.Container) {
 	reqAuth := auth.RequireSession(svc.DB)
+	photos := service.NewPhotoService(svc)
+
+	writeResult := func(c *gin.Context, statusCode int, payload any, updates, deletes, effects any) {
+		_ = apiwire.Result{
+			StatusCode: statusCode,
+			Payload:    payload,
+			Updates:    updates,
+			Deletes:    deletes,
+			Effects:    effects,
+		}.Write(c)
+	}
+	writeBoolFailure := func(c *gin.Context, statusCode int) {
+		writeResult(c, statusCode, &protocol.BooleanResult{IsSuccess: false}, nil, nil, nil)
+	}
+	writeServiceFailure := func(c *gin.Context, err error, failurePayload any) {
+		status := service.PhotoStatusCode(err, http.StatusInternalServerError)
+		writeResult(c, status, failurePayload, nil, nil, nil)
+	}
+	queryInt32 := func(c *gin.Context, name string) (int32, bool) {
+		raw := c.Query(name)
+		if raw == "" {
+			return 0, false
+		}
+		v, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil {
+			return 0, false
+		}
+		return int32(v), true
+	}
+	queryInt64 := func(c *gin.Context, name string) (int64, bool) {
+		raw := c.Query(name)
+		if raw == "" {
+			return 0, false
+		}
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		return v, true
+	}
+	routeMatchesQueryInt := func(c *gin.Context, param, query string) (int64, bool) {
+		v, err := strconv.ParseInt(c.Param(param), 10, 64)
+		if err != nil {
+			return 0, false
+		}
+		if raw := c.Query(query); raw != "" {
+			qv, qerr := strconv.ParseInt(raw, 10, 64)
+			if qerr != nil || qv != v {
+				return 0, false
+			}
+		}
+		return v, true
+	}
+	parseBoolParam := func(raw string) (bool, bool) {
+		if strings.EqualFold(raw, "true") {
+			return true, true
+		}
+		if strings.EqualFold(raw, "false") {
+			return false, true
+		}
+		return false, false
+	}
 
 	// ---- PhotoController (api/Photo) ----
 	ph := r.Group("/api/Photo", reqAuth)
+
 	ph.POST("/WatchTheaterStory", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		storyID, valid := queryInt64(c, "mTheaterStoryId")
+		if !valid || storyID <= 0 {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.WatchTheaterStory(c.Request.Context(), p.AccountID, storyID)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/AlbumSimpleArranging", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
 		payload, err := apiwire.ReadRequest[protocol.AlbumArrangingPayload](c)
 		if err != nil || payload.Page <= 0 || payload.Items == nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeBoolFailure(c, http.StatusBadRequest)
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := photos.ArrangeSimple(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/SetAlbumPublishing", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
 		payload, err := apiwire.ReadRequest[protocol.SetAlbumPublishingPayload](c)
 		if err != nil || payload.PublishPageNumber <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeBoolFailure(c, http.StatusBadRequest)
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := photos.SetAlbumPublishing(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	watchMV := func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
+			return
+		}
+		musicVideoID, valid := queryInt64(c, "mMusicVideoId")
+		if !valid || musicVideoID <= 0 {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.WatchMusicVideo(c.Request.Context(), p.AccountID, musicVideoID)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	}
 	ph.POST("/WatchMusicVideo", watchMV)
 	ph.POST("/WatchMusicVideoAsync", watchMV)
+
 	ph.POST("/AlbumDetailArranging", func(c *gin.Context) {
-		payload, err := apiwire.ReadRequest[protocol.AlbumArrangingPayload](c)
-		if err != nil || payload.Page <= 0 || payload.Items == nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		payload, err := apiwire.ReadRequest[protocol.AlbumArrangingPayload](c)
+		if err != nil || payload.Page <= 0 || payload.Items == nil {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.ArrangeDetail(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/AlbumReset/:isAllReset", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
+			return
+		}
+		isAllReset, valid := parseBoolParam(c.Param("isAllReset"))
+		if !valid {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		if raw := c.Query("isAllReset"); raw != "" {
+			qVal, qOK := parseBoolParam(raw)
+			if !qOK || qVal != isAllReset {
+				writeBoolFailure(c, http.StatusBadRequest)
+				return
+			}
+		}
+		result, err := photos.AlbumReset(c.Request.Context(), p.AccountID, isAllReset)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, result, nil, nil, nil)
 	})
+
 	ph.POST("/Preset/Change/:presetOrder", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
+			return
+		}
+		orderVal, valid := routeMatchesQueryInt(c, "presetOrder", "presetOrder")
+		if !valid || orderVal <= 0 || orderVal > 2147483647 {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.ChangeAlbumPreset(c.Request.Context(), p.AccountID, int32(orderVal))
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/Preset/SetName/:presetOrder", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
+			return
+		}
+		orderVal, valid := routeMatchesQueryInt(c, "presetOrder", "presetOrder")
+		if !valid || orderVal <= 0 || orderVal > 2147483647 {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		name, err := apiwire.ReadRequest[string](c)
+		if err != nil {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.SetAlbumPresetName(c.Request.Context(), p.AccountID, int32(orderVal), name)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/IncreaseAcquirablePhotoLimit", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
+			return
+		}
+		toPhase, valid := queryInt32(c, "toPhase")
+		if !valid || toPhase <= 0 || toPhase > service.MaxPhotoLimitIncreaseTimes {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.IncreaseAcquirablePhotoLimit(c.Request.Context(), p.AccountID, toPhase)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, nil, nil)
 	})
+
 	getAlbumMainPage := func(c *gin.Context) {
-		WriteOK(c, &protocol.AlbumPageSearchResult{
-			IsSuccess:       false,
-			AlbumPageResult: &protocol.AlbumPageResult{Items: []byte{}},
-		}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeResult(c, http.StatusUnauthorized, service.AlbumMainPageNotFoundResult(), nil, nil, nil)
+			return
+		}
+		result, err := photos.GetAlbumMainPage(c.Request.Context(), p.AccountID, c.Query("targetUserId"))
+		if err != nil {
+			status := service.PhotoStatusCode(err, http.StatusInternalServerError)
+			writeResult(c, status, service.AlbumMainPageNotFoundResult(), nil, nil, nil)
+			return
+		}
+		writeResult(c, http.StatusOK, result, nil, nil, nil)
 	}
 	ph.GET("/GetAlbumMainPage", getAlbumMainPage)
 	ph.POST("/GetAlbumMainPage", getAlbumMainPage)
+
 	ph.POST("/SetCharacterBaseTags", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
 		payload, err := apiwire.ReadRequest[protocol.SetPhotoTagPayload](c)
 		if err != nil || payload.PhotoId <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeBoolFailure(c, http.StatusBadRequest)
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := photos.SetCharacterBaseTags(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/ChangePhotoAbility", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
 		payload, err := apiwire.ReadRequest[protocol.ChangePhotoAbilityPayload](c)
-		if err != nil || payload.PhotoId <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+		if err != nil || payload.PhotoId <= 0 || payload.ItemMasterId <= 0 || payload.PhotoEffectTypeGroupMasterId <= 0 {
+			writeBoolFailure(c, http.StatusBadRequest)
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := photos.ChangePhotoAbility(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	ph.POST("/AbilityVarietyUp", func(c *gin.Context) {
-		payload, err := apiwire.ReadRequest[protocol.AbilityVarietyUpPayload](c)
-		if err != nil || payload.PhotoId <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		payload, err := apiwire.ReadRequest[protocol.AbilityVarietyUpPayload](c)
+		if err != nil || payload.PhotoId <= 0 || payload.VarietyTo <= 0 || payload.ItemMasterId <= 0 {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.AbilityVarietyUp(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// ---- PhotosController (api/Photos) + PhotoController's /api/Photos/GeneratePhoto ----
@@ -101,120 +340,162 @@ func RegisterPhotosRoutes(r *gin.Engine, svc *service.Container) {
 	phs.POST("/GeneratePhoto", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
+			writeResult(c, http.StatusUnauthorized, &protocol.GeneratePhotoResult{}, nil, nil, nil)
 			return
 		}
 		payload, err := apiwire.ReadRequest[protocol.GeneratePhotoPayload](c)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeResult(c, http.StatusBadRequest, &protocol.GeneratePhotoResult{}, nil, nil, nil)
 			return
 		}
-		res, err := svc.CreatePhoto(c.Request.Context(), p.AccountID, payload)
+		res, err := photos.GeneratePhoto(c.Request.Context(), p.AccountID, payload)
 		if err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			writeServiceFailure(c, err, &protocol.GeneratePhotoResult{})
 			return
 		}
-		WriteOK(c, res, []any{}, []any{}, []any{})
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	phs.POST("/Sell", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
 			return
 		}
 		ids, err := apiwire.ReadRequest[[]int64](c)
 		if err != nil || len(ids) == 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid photo ids")
+			writeBoolFailure(c, http.StatusBadRequest)
 			return
 		}
-		deleted, err := svc.DeletePhotos(c.Request.Context(), p.AccountID, ids)
+		res, err := photos.SellPhotos(c.Request.Context(), p.AccountID, ids)
 		if err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		deletes := make([]any, 0, len(deleted))
-		for _, id := range deleted {
-			deletes = append(deletes, &protocol.DeletedDataObject{TypeName: "Photo", Id: id})
-		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, deletes, []any{})
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	phs.POST("/PhotoLevelUp", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeResult(c, http.StatusUnauthorized, (*protocol.LevelUpPhotoResult)(nil), nil, nil, nil)
+			return
+		}
 		payload, err := apiwire.ReadRequest[protocol.LevelUpPhotoPayload](c)
 		if err != nil || payload.PhotoId <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeResult(c, http.StatusBadRequest, (*protocol.LevelUpPhotoResult)(nil), nil, nil, nil)
 			return
 		}
-		WriteOK(c, &protocol.LevelUpPhotoResult{
-			PhotoId:    payload.PhotoId,
-			AfterLevel: payload.AfterLevel,
-		}, []any{}, []any{}, []any{})
+		res, err := photos.LevelUpPhoto(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceFailure(c, err, (*protocol.LevelUpPhotoResult)(nil))
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	phs.POST("/GeneratePhotos", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
+			writeResult(c, http.StatusUnauthorized, []*protocol.GeneratePhotoResult{}, nil, nil, nil)
 			return
 		}
 		payload, err := apiwire.ReadRequest[protocol.GeneratePhotosPayload](c)
 		if err != nil || len(payload.Payloads) == 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeResult(c, http.StatusBadRequest, []*protocol.GeneratePhotoResult{}, nil, nil, nil)
 			return
 		}
-		results := make([]*protocol.GeneratePhotoResult, 0, len(payload.Payloads))
+		items := make([]protocol.GeneratePhotoPayload, 0, len(payload.Payloads))
 		for _, item := range payload.Payloads {
 			if item == nil {
-				continue
-			}
-			res, err := svc.CreatePhoto(c.Request.Context(), p.AccountID, *item)
-			if err != nil {
-				WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+				writeResult(c, http.StatusBadRequest, []*protocol.GeneratePhotoResult{}, nil, nil, nil)
 				return
 			}
-			results = append(results, res)
+			items = append(items, *item)
 		}
-		WriteOK(c, results, []any{}, []any{}, []any{})
+		res, err := photos.GeneratePhotos(c.Request.Context(), p.AccountID, items)
+		if err != nil {
+			writeServiceFailure(c, err, []*protocol.GeneratePhotoResult{})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	phs.POST("/RegeneratePhoto", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
+			writeResult(c, http.StatusUnauthorized, (*protocol.GeneratePhotoResult)(nil), nil, nil, nil)
 			return
 		}
-		uPhotoID, err := strconv.ParseInt(c.Query("uPhotoId"), 10, 64)
-		if err != nil || uPhotoID <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid uPhotoId")
+		uPhotoID, valid := queryInt64(c, "uPhotoId")
+		if !valid || uPhotoID <= 0 {
+			writeResult(c, http.StatusBadRequest, (*protocol.GeneratePhotoResult)(nil), nil, nil, nil)
 			return
 		}
 		payload, err := apiwire.ReadRequest[protocol.GeneratePhotoPayload](c)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeResult(c, http.StatusBadRequest, (*protocol.GeneratePhotoResult)(nil), nil, nil, nil)
 			return
 		}
-		res, err := svc.CreatePhoto(c.Request.Context(), p.AccountID, payload)
+		res, err := photos.RegeneratePhoto(c.Request.Context(), p.AccountID, uPhotoID, payload)
 		if err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			writeServiceFailure(c, err, (*protocol.GeneratePhotoResult)(nil))
 			return
 		}
-		WriteOK(c, res, []any{}, []any{}, []any{})
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+
 	phs.POST("/FinishGeneratePhoto", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
-	})
-	phs.POST("/:photoId/SwitchLock", func(c *gin.Context) {
-		pid, err := strconv.ParseInt(c.Param("photoId"), 10, 64)
-		if err != nil || pid <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid photoId")
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		result, err := photos.FinishGeneratePhoto(c.Request.Context(), p.AccountID)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, result, nil, nil, nil)
+	})
+
+	phs.POST("/:photoId/SwitchLock", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			writeBoolFailure(c, http.StatusUnauthorized)
+			return
+		}
+		pid, valid := routeMatchesQueryInt(c, "photoId", "photoId")
+		if !valid || pid <= 0 {
+			writeBoolFailure(c, http.StatusBadRequest)
+			return
+		}
+		res, err := photos.SwitchPhotoLock(c.Request.Context(), p.AccountID, pid)
+		if err != nil {
+			writeServiceFailure(c, err, &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// ---- PhotoContentController (unauthenticated static image routes) ----
 	servePhoto := func(c *gin.Context, fileName string, thumbnail bool) {
-		diskPath, ok := svc.ResolvePhotoFilePath(fileName, thumbnail)
+		file, ok := photos.ResolvePhotoFile(strings.TrimPrefix(fileName, "/"), thumbnail)
 		if !ok {
 			c.Status(http.StatusNotFound)
 			return
 		}
+		f, err := os.Open(file.Path)
+		if err != nil {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		defer f.Close()
 		c.Header("Cache-Control", "public,max-age=31536000,immutable")
 		c.Header("X-Content-Type-Options", "nosniff")
-		c.File(diskPath)
+		c.Header("Content-Type", file.ContentType)
+		c.Header("ETag", file.ETag)
+		http.ServeContent(c.Writer, c.Request, filepath.Base(file.Path), file.LastModified, f)
 	}
 	r.GET("/photo/original/*fileName", func(c *gin.Context) {
 		servePhoto(c, c.Param("fileName"), false)
@@ -235,7 +516,7 @@ func RegisterPhotosRoutes(r *gin.Engine, svc *service.Container) {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		fileName := fmt.Sprintf("photos/%d/%d/image.jpg", aid, pid)
+		fileName := "photos/" + strconv.FormatInt(aid, 10) + "/" + strconv.FormatInt(pid, 10) + "/image.jpg"
 		servePhoto(c, fileName, strings.EqualFold(c.Query("variant"), "thumbnail"))
 	}
 	r.GET("/photos/:accountId/:photoId/image.jpg", compat)

@@ -12,7 +12,7 @@ import (
 
 // RegisterPostersAccessoriesRoutes mounts PostersController and AccessoriesController.
 func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
-	inv := service.NewInventoryService(svc)
+	cp := service.NewCharacterPosterService(svc)
 	authMW := auth.RequireSession(svc.DB)
 
 	posters := r.Group("/api/Posters", authMW)
@@ -30,7 +30,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.BreakthroughPoster(c.Request.Context(), p.AccountID, posterID, phaseTo)
+			res, err := cp.BreakthroughPoster(c.Request.Context(), p.AccountID, posterID, phaseTo)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -47,7 +47,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.UpdateReleasedPosterStory(c.Request.Context(), p.AccountID, posterID, protocol.PosterEpisodeTypes(epType))
+			res, err := cp.UpdateReleasedPosterStory(c.Request.Context(), p.AccountID, posterID, protocol.PosterEpisodeTypes(epType))
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -61,7 +61,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetPosterFavorite(c.Request.Context(), p.AccountID, payload.PosterId, payload.SetFavorite)
+			res, err := cp.SetPosterFavorite(c.Request.Context(), p.AccountID, payload.PosterId, payload.SetFavorite)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -75,7 +75,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.ChangePosterAlternativeImage(c.Request.Context(), p.AccountID, payload.PosterId, payload.Pattern)
+			res, err := cp.ChangePosterAlternativeImage(c.Request.Context(), p.AccountID, payload.PosterId, payload.Pattern)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -92,7 +92,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.LevelUpPoster(c.Request.Context(), p.AccountID, queryID, queryLvl)
+			res, err := cp.LevelUpPoster(c.Request.Context(), p.AccountID, queryID, queryLvl)
 			writeInventoryBoolResult(c, res, err)
 		})
 	}
@@ -110,7 +110,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SellAccessories(c.Request.Context(), p.AccountID, payload.UAccessoryIds)
+			res, err := cp.SellAccessories(c.Request.Context(), p.AccountID, payload.UAccessoryIds)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -127,7 +127,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.LevelUpAccessory(c.Request.Context(), p.AccountID, accID, levelTo)
+			res, err := cp.LevelUpAccessory(c.Request.Context(), p.AccountID, accID, levelTo)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -141,7 +141,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetAccessoryAutoSell(c.Request.Context(), p.AccountID, flag)
+			res, err := cp.SetAccessoryAutoSell(c.Request.Context(), p.AccountID, protocol.PossessionRarityFlag(flag))
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -155,7 +155,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SwitchAccessoryLock(c.Request.Context(), p.AccountID, accID)
+			res, err := cp.SwitchAccessoryLock(c.Request.Context(), p.AccountID, accID)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -169,7 +169,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetAccessoryFavorite(c.Request.Context(), p.AccountID, payload.AccessoryId, payload.SetFavorite)
+			res, err := cp.SetAccessoryFavorite(c.Request.Context(), p.AccountID, payload.AccessoryId, payload.SetFavorite)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -183,7 +183,7 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.IncreaseAcquirableAccessoryLimit(c.Request.Context(), p.AccountID, toPhase)
+			res, err := cp.IncreaseAcquirableAccessoryLimit(c.Request.Context(), p.AccountID, toPhase)
 			writeInventoryBoolResult(c, res, err)
 		})
 	}

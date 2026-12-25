@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -11,9 +12,38 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func partyInboxStatus(err error) int {
+	var rej *service.PartyInboxRejectedError
+	if errors.As(err, &rej) && rej.StatusCode > 0 {
+		return rej.StatusCode
+	}
+	switch {
+	case errors.Is(err, service.ErrInventoryInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, service.ErrInventoryNotFound):
+		return http.StatusNotFound
+	case errors.Is(err, service.ErrInventoryConflict):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func writePIBoolResult(c *gin.Context, res *service.PartyInboxResult[*protocol.BooleanResult], err error) {
+	if err != nil {
+		writeBoolFailure(c, partyInboxStatus(err))
+		return
+	}
+	if res == nil {
+		writeBoolFailure(c, http.StatusInternalServerError)
+		return
+	}
+	WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, res.CompressUpdates)
+}
+
 // RegisterPartiesLessonsRoutes mounts PartiesController and LessonsController.
 func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
-	inv := service.NewInventoryService(svc)
+	pi := service.NewPartyInboxService(svc)
 	authMW := auth.RequireSession(svc.DB)
 
 	parties := r.Group("/api/Parties", authMW)
@@ -25,7 +55,7 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			routeID, ok := parseRouteID(c, "uPartyId")
 			queryID, qok := parseRequiredQueryID(c, "uPartyId")
-			if !ok || !qok || routeID != queryID {
+			if !ok || !qok || routeID <= 0 || queryID <= 0 || routeID != queryID {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
@@ -34,12 +64,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.ChangePartyName(c.Request.Context(), p.AccountID, queryID, payload.Name)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.ChangePartyName(c.Request.Context(), p.AccountID, queryID, payload.Name)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/:uPartyId/EditParty", func(c *gin.Context) {
@@ -49,7 +75,7 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			routeID, ok := parseRouteID(c, "uPartyId")
 			queryID, qok := parseRequiredQueryID(c, "uPartyId")
-			if !ok || !qok || routeID != queryID {
+			if !ok || !qok || routeID <= 0 || queryID <= 0 || routeID != queryID {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
@@ -58,8 +84,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.EditParty(c.Request.Context(), p.AccountID, queryID, payload)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.EditParty(c.Request.Context(), p.AccountID, queryID, payload, false)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/:uPartyId/EditPartyWithRecommended", func(c *gin.Context) {
@@ -69,7 +95,7 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			routeID, ok := parseRouteID(c, "uPartyId")
 			queryID, qok := parseRequiredQueryID(c, "uPartyId")
-			if !ok || !qok || routeID != queryID {
+			if !ok || !qok || routeID <= 0 || queryID <= 0 || routeID != queryID {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
@@ -78,8 +104,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.EditParty(c.Request.Context(), p.AccountID, queryID, payload)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.EditParty(c.Request.Context(), p.AccountID, queryID, payload, true)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/:uPartyId/CopyTo/:destOrder", func(c *gin.Context) {
@@ -95,12 +121,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.CopyParty(c.Request.Context(), p.AccountID, src, dst)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.CopyParty(c.Request.Context(), p.AccountID, src, dst)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/:uPartyId/EditPosition", func(c *gin.Context) {
@@ -110,7 +132,7 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			routeID, ok := parseRouteID(c, "uPartyId")
 			queryID, qok := parseRequiredQueryID(c, "uPartyId")
-			if !ok || !qok || routeID != queryID {
+			if !ok || !qok || routeID <= 0 || queryID <= 0 || routeID != queryID {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
@@ -119,12 +141,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.EditPartyPosition(c.Request.Context(), p.AccountID, queryID, payload.Slots)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.EditPartyPosition(c.Request.Context(), p.AccountID, queryID, payload.Slots)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/:uPartyId/SetLeader/:leaderPosition", func(c *gin.Context) {
@@ -136,16 +154,12 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			queryID, qok := parseRequiredQueryID(c, "uPartyId")
 			routePos, pok := parseRouteInt32AllowZero(c, "leaderPosition")
 			queryPos, qpok := parseRequiredQueryInt32(c, "leaderPosition")
-			if !ok || !qok || !pok || !qpok || routeID != queryID || routePos != queryPos {
+			if !ok || !qok || !pok || !qpok || routeID <= 0 || routeID != queryID || routePos != queryPos {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetPartyLeader(c.Request.Context(), p.AccountID, queryID, queryPos)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.SetPartyLeader(c.Request.Context(), p.AccountID, queryID, queryPos)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/:uPartyId/SetMultiParty", func(c *gin.Context) {
@@ -155,16 +169,12 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			routeID, ok := parseRouteID(c, "uPartyId")
 			queryID, qok := parseRequiredQueryID(c, "uPartyId")
-			if !ok || !qok || routeID != queryID {
+			if !ok || !qok || routeID <= 0 || queryID <= 0 || routeID != queryID {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetMultiParty(c.Request.Context(), p.AccountID, queryID)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.SetMultiParty(c.Request.Context(), p.AccountID, queryID)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/EditTripleCastPartySlotPosition", func(c *gin.Context) {
@@ -182,12 +192,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveTripleCastMeta(c.Request.Context(), p.AccountID, order, "positions", payload.Slots)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.TripleCastEditSlotPosition(c.Request.Context(), p.AccountID, order, payload.Slots)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/SetTripleCastPartyLeaderPosition", func(c *gin.Context) {
@@ -201,12 +207,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveTripleCastMeta(c.Request.Context(), p.AccountID, order, "leader_position", leaderPos)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.TripleCastSetLeaderPosition(c.Request.Context(), p.AccountID, order, leaderPos)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/EditTripleCastBasic", func(c *gin.Context) {
@@ -222,8 +224,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveTripleCastMeta(c.Request.Context(), p.AccountID, order, "group_order", groupOrder)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.TripleCastEditBasic(c.Request.Context(), p.AccountID, order, protocol.TripleCastGroupOrder(groupOrder))
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/EditTripleCastParty", func(c *gin.Context) {
@@ -241,12 +243,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveTripleCastMeta(c.Request.Context(), p.AccountID, order, "slots", payload.PartySlots)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.TripleCastEditParty(c.Request.Context(), p.AccountID, order, payload)
+			writePIBoolResult(c, res, err)
 		})
 
 		parties.POST("/ChangeTripleCastPartyName", func(c *gin.Context) {
@@ -260,12 +258,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveTripleCastMeta(c.Request.Context(), p.AccountID, order, "name", newName)
-			if err != nil {
-				writeBoolFailure(c, inventoryStatus(err))
-				return
-			}
-			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, true)
+			res, err := pi.TripleCastChangeName(c.Request.Context(), p.AccountID, order, newName)
+			writePIBoolResult(c, res, err)
 		})
 	}
 
@@ -278,12 +272,12 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			payload, err := apiwire.ReadRequest[*protocol.FinishLessonPayload](c)
 			if err != nil || payload == nil {
-				WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+				c.Status(http.StatusBadRequest)
 				return
 			}
-			res, err := inv.FinishLesson(c.Request.Context(), p.AccountID, payload)
+			res, err := pi.FinishLesson(c.Request.Context(), p.AccountID, payload)
 			if err != nil {
-				WriteFault(c, inventoryStatus(err), int32(inventoryStatus(err)), err.Error())
+				c.Status(partyInboxStatus(err))
 				return
 			}
 			WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
@@ -296,12 +290,12 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			routeID, ok := parseRouteID(c, "characterBaseMasterId")
 			queryID, qok := parseRequiredQueryID(c, "characterBaseMasterId")
-			if !ok || !qok || routeID != queryID {
+			if !ok || !qok || routeID <= 0 || queryID <= 0 || routeID != queryID {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveLessonParty(c.Request.Context(), p.AccountID, queryID, "created", true)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.CreateLessonParty(c.Request.Context(), p.AccountID, queryID)
+			writePIBoolResult(c, res, err)
 		})
 
 		lessons.POST("/:characterBaseMasterId/SetParty", func(c *gin.Context) {
@@ -310,7 +304,7 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			baseID, ok := parseRouteID(c, "characterBaseMasterId")
-			if !ok || !matchOptionalQueryID(c, "characterBaseMasterId", baseID) {
+			if !ok || baseID <= 0 || !matchOptionalQueryID(c, "characterBaseMasterId", baseID) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
@@ -319,8 +313,8 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveLessonParty(c.Request.Context(), p.AccountID, baseID, "slots", payload.Slots)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.SetLessonParty(c.Request.Context(), p.AccountID, baseID, payload)
+			writePIBoolResult(c, res, err)
 		})
 
 		lessons.POST("/:characterBaseMasterId/SetPartyLeader/:leaderPosition", func(c *gin.Context) {
@@ -330,14 +324,14 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			baseID, ok := parseRouteID(c, "characterBaseMasterId")
 			leaderPos, lok := parseRouteInt32(c, "leaderPosition")
-			if !ok || !lok ||
+			if !ok || !lok || baseID <= 0 || leaderPos <= 0 ||
 				!matchOptionalQueryID(c, "characterBaseMasterId", baseID) ||
 				!matchOptionalQueryInt32(c, "leaderPosition", leaderPos) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SaveLessonParty(c.Request.Context(), p.AccountID, baseID, "leader_position", leaderPos)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.SetLessonPartyLeader(c.Request.Context(), p.AccountID, baseID, leaderPos)
+			writePIBoolResult(c, res, err)
 		})
 	}
 }

@@ -14,7 +14,7 @@ import (
 
 // RegisterCharactersRoutes mounts CharactersController, CharacterBasesController, and CharacterMissionsController.
 func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
-	inv := service.NewInventoryService(svc)
+	cp := service.NewCharacterPosterService(svc)
 	authMW := auth.RequireSession(svc.DB)
 
 	chars := r.Group("/api/Characters", authMW)
@@ -29,7 +29,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.AwakenCharacter(c.Request.Context(), p.AccountID, charID)
+			res, err := cp.AwakenCharacter(c.Request.Context(), p.AccountID, charID)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -43,7 +43,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SwitchDisplayAwakeningStatus(c.Request.Context(), p.AccountID, charID)
+			res, err := cp.SwitchDisplayAwakeningStatus(c.Request.Context(), p.AccountID, charID)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -57,7 +57,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.BulkLevelUpCharacters(c.Request.Context(), p.AccountID, payloads)
+			res, err := cp.BulkLevelUpCharacters(c.Request.Context(), p.AccountID, payloads)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -75,7 +75,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.ReleaseSideStory(c.Request.Context(), p.AccountID, queryID, protocol.CharacterEpisodeOrder(order))
+			res, err := cp.ReleaseSideStory(c.Request.Context(), p.AccountID, queryID, protocol.CharacterEpisodeOrder(order))
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -95,7 +95,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.AddCharacterExperience(c.Request.Context(), p.AccountID, queryID, payloads)
+			res, err := cp.AddCharacterExperience(c.Request.Context(), p.AccountID, queryID, payloads)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -115,7 +115,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.EnhanceSenseLevel(c.Request.Context(), p.AccountID, queryID, queryLvl, protocol.SenseFirePriority(priority))
+			res, err := cp.EnhanceSenseLevel(c.Request.Context(), p.AccountID, queryID, queryLvl, protocol.SenseFirePriority(priority))
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -132,7 +132,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.BloomTalent(c.Request.Context(), p.AccountID, queryID, queryStage)
+			res, err := cp.BloomTalent(c.Request.Context(), p.AccountID, queryID, queryStage)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -146,7 +146,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetCharacterFavorite(c.Request.Context(), p.AccountID, payload.CharacterId, payload.SetFavorite)
+			res, err := cp.SetCharacterFavorite(c.Request.Context(), p.AccountID, payload.CharacterId, payload.SetFavorite)
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -160,7 +160,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetPortalCharacter(c.Request.Context(), p.AccountID, payload.CharacterBaseId, payload.CharacterId, payload.IsAwakening)
+			res, err := cp.SetPortalCharacter(c.Request.Context(), p.AccountID, payload.CharacterBaseId, payload.CharacterId, payload.IsAwakening)
 			writeInventoryBoolResult(c, res, err)
 		}
 		chars.POST("/SetPortalMCharacter", portalHandler)
@@ -181,7 +181,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.UpdateCharacterSelectionType(c.Request.Context(), p.AccountID, charID, protocol.CharacterSelectionTypes(selType))
+			res, err := cp.UpdateCharacterSelectionType(c.Request.Context(), p.AccountID, charID, protocol.CharacterSelectionTypes(selType))
 			writeInventoryBoolResult(c, res, err)
 		})
 
@@ -196,8 +196,12 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.LinkCharacter(c.Request.Context(), p.AccountID, baseID, linkedID)
-			writeInventoryBoolResult(c, res, err)
+			res, err := cp.LinkCharacter(c.Request.Context(), p.AccountID, baseID, linkedID)
+			if err != nil {
+				writeBoolFailure(c, inventoryStatus(err))
+				return
+			}
+			WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 		})
 
 		chars.POST("/ReceiveLinkCharacterReward", func(c *gin.Context) {
@@ -210,8 +214,12 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.ReceiveLinkCharacterReward(c.Request.Context(), p.AccountID, baseID)
-			writeInventoryBoolResult(c, res, err)
+			res, err := cp.ReceiveLinkCharacterReward(c.Request.Context(), p.AccountID, baseID)
+			if err != nil {
+				writeBoolFailure(c, inventoryStatus(err))
+				return
+			}
+			WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 		})
 	}
 
@@ -230,7 +238,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetCharacterBaseCostume(c.Request.Context(), p.AccountID, baseID, costumeID)
+			res, err := cp.SetCharacterBaseCostume(c.Request.Context(), p.AccountID, baseID, costumeID)
 			writeInventoryBoolResult(c, res, err)
 		})
 	}
@@ -247,7 +255,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				WriteFault(c, http.StatusBadRequest, 400, "invalid request")
 				return
 			}
-			res, err := inv.ReceiveCharacterMission(c.Request.Context(), p.AccountID, baseID, false)
+			res, err := cp.ReceiveCharacterMission(c.Request.Context(), p.AccountID, baseID, false)
 			if err != nil {
 				WriteFault(c, inventoryStatus(err), int32(inventoryStatus(err)), err.Error())
 				return
@@ -265,7 +273,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 				WriteFault(c, http.StatusBadRequest, 400, "invalid request")
 				return
 			}
-			res, err := inv.ReceiveCharacterMission(c.Request.Context(), p.AccountID, baseID, true)
+			res, err := cp.ReceiveCharacterMission(c.Request.Context(), p.AccountID, baseID, true)
 			if err != nil {
 				WriteFault(c, inventoryStatus(err), int32(inventoryStatus(err)), err.Error())
 				return
@@ -278,7 +286,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 			if !ok {
 				return
 			}
-			res, err := inv.BulkReceiveCharacterMissions(c.Request.Context(), p.AccountID)
+			res, err := cp.BulkReceiveCharacterMissions(c.Request.Context(), p.AccountID)
 			if err != nil {
 				WriteFault(c, inventoryStatus(err), int32(inventoryStatus(err)), err.Error())
 				return
@@ -291,7 +299,7 @@ func RegisterCharactersRoutes(r *gin.Engine, svc *service.Container) {
 			if !ok {
 				return
 			}
-			res, err := inv.CheckInitializeMissions(c.Request.Context(), p.AccountID)
+			res, err := cp.CheckInitializeMissions(c.Request.Context(), p.AccountID)
 			writeInventoryBoolResult(c, res, err)
 		}
 		missions.POST("/checkInitializeMissions", initMissionsHandler)
@@ -368,6 +376,10 @@ func matchOptionalQueryInt32(c *gin.Context, name string, expected int32) bool {
 }
 
 func inventoryStatus(err error) int {
+	var statusErr interface{ HTTPStatus() int }
+	if errors.As(err, &statusErr) && statusErr.HTTPStatus() > 0 {
+		return statusErr.HTTPStatus()
+	}
 	switch {
 	case errors.Is(err, service.ErrInventoryInvalid):
 		return http.StatusBadRequest

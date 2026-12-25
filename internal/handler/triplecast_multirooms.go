@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 
@@ -15,7 +14,7 @@ import (
 // RegisterTripleCastMultiRoomsRoutes registers all routes from TripleCastController.cs (5)
 // and MultiRoomsController.cs (18).
 func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
-	ls := service.NewLiveService(svc)
+	gm := service.NewGameplayModesService(svc)
 
 	// TripleCastController: /api/TripleCast
 	tc := r.Group("/api/TripleCast", auth.RequireSession(svc.DB))
@@ -25,33 +24,52 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		if _, ok := MustPrincipal(c); !ok {
 			return
 		}
-		if _, ok := parseRouteQueryID(c, "tripleCastMasterId", "tripleCastMasterId"); !ok {
+		routeID, routeErr := strconv.ParseInt(c.Param("tripleCastMasterId"), 10, 64)
+		queryID, queryErr := strconv.ParseInt(c.Query("tripleCastMasterId"), 10, 64)
+		if routeErr != nil || queryErr != nil || routeID <= 0 || queryID <= 0 || routeID != queryID {
 			WriteOKWithStatus(c, http.StatusBadRequest, []*protocol.TripleCastPartyAndRankingResult{})
 			return
 		}
-		WriteOK(c, []*protocol.TripleCastPartyAndRankingResult{}, []any{}, []any{}, []any{})
+		result, err := gm.GetTripleCastGlobalRanking(c.Request.Context(), routeID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.TripleCastPartyAndRankingResult{})
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 
 	// POST /api/TripleCast/GroupRanking/:tripleCastMasterId
 	tc.POST("/GroupRanking/:tripleCastMasterId", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		routeID, err := strconv.ParseInt(c.Param("tripleCastMasterId"), 10, 64)
-		queryID, qerr := strconv.ParseInt(c.Query("tripleCastMasterId"), 10, 64)
-		if err != nil || qerr != nil || routeID <= 0 || queryID <= 0 || routeID != queryID {
+		routeID, routeErr := strconv.ParseInt(c.Param("tripleCastMasterId"), 10, 64)
+		queryID, queryErr := strconv.ParseInt(c.Query("tripleCastMasterId"), 10, 64)
+		if routeErr != nil || queryErr != nil || routeID <= 0 || queryID <= 0 || routeID != queryID {
 			WriteOKWithStatus(c, http.StatusBadRequest, []*protocol.TripleCastPartyAndRankingResult{})
 			return
 		}
-		WriteOK(c, []*protocol.TripleCastPartyAndRankingResult{}, []any{}, []any{}, []any{})
+		result, err := gm.GetTripleCastGroupRanking(c.Request.Context(), p.AccountID, routeID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.TripleCastPartyAndRankingResult{})
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 
 	// GET /api/TripleCast
 	tc.GET("", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		WriteOK(c, service.EmptyLeagueReceiveResults(), []any{}, []any{}, []any{})
+		result, updates, err := gm.GetTripleCastRoot(c.Request.Context(), p.AccountID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), service.EmptyLeagueReceiveResults())
+			return
+		}
+		WriteOK(c, result, updates, []any{}, []any{})
 	})
 
 	// POST /api/TripleCast/TopMenuInformation and /TopMenuInformationAsync
@@ -60,7 +78,12 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		WriteOK(c, ls.GetLeagueTopMenuInformation(c.Request.Context(), p.PublicUserID), []any{}, []any{}, []any{})
+		result, updates, err := gm.GetTripleCastTopMenuInformation(c.Request.Context(), p.AccountID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), nil)
+			return
+		}
+		WriteOK(c, result, updates, []any{}, []any{})
 	}
 	tc.POST("/TopMenuInformation", tcTopMenuHandler)
 	tc.POST("/TopMenuInformationAsync", tcTopMenuHandler)
@@ -74,12 +97,12 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		rooms, err := ls.ListMultiRooms(c.Request.Context(), p.PublicUserID)
+		outcome, err := gm.ListMultiRooms(c.Request.Context(), p.AccountID)
 		if err != nil {
-			c.Status(http.StatusInternalServerError)
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.MultiRoomInformationResult{})
 			return
 		}
-		WriteOK(c, rooms, []any{}, []any{}, []any{})
+		WriteOK(c, outcome.Rooms, multiRoomBasicUpdates(outcome.ClearedBasic), []any{}, []any{})
 	}
 	mr.GET("", getRoomsHandler)
 	mr.POST("", getRoomsHandler)
@@ -90,32 +113,44 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		req, err := apiwire.ReadRequest[protocol.CreateMultiRoomPayload](c)
+		request, err := apiwire.ReadRequest[protocol.CreateMultiRoomPayload](c)
 		if err != nil {
 			WriteOKCompressedWithStatus(c, http.StatusBadRequest, &protocol.MultiRoomCreateResult{})
 			return
 		}
-		res, err := ls.CreateMultiRoom(c.Request.Context(), p.PublicUserID, req)
+		outcome, err := gm.CreateMultiRoom(
+			c.Request.Context(), p.AccountID, request, c.GetHeader("X-Request-Id"),
+		)
 		if err != nil {
-			WriteOKCompressedWithStatus(c, http.StatusConflict, &protocol.MultiRoomCreateResult{})
+			WriteOKCompressedWithStatus(
+				c, service.GameplayErrorStatus(err), &protocol.MultiRoomCreateResult{},
+			)
 			return
 		}
-		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+		WriteOKCompressed(
+			c, outcome.Result, multiRoomBasicUpdates(outcome.Basic), []any{}, []any{}, true, false,
+		)
 	})
 
 	// GET|POST /api/MultiRooms/Detail
 	detailHandler := func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		roomID := c.Query("hashedMultiRoomId")
-		detail, err := ls.GetMultiRoomDetail(c.Request.Context(), roomID)
+		detail, err := gm.GetMultiRoomDetail(
+			c.Request.Context(), p.AccountID, c.Query("hashedMultiRoomId"),
+		)
 		if err != nil {
-			if errors.Is(err, service.ErrLiveInvalidArgument) {
-				WriteOKCompressedWithStatus(c, http.StatusBadRequest, service.EmptyMultiRoomDetail())
-				return
-			}
-			WriteOKCompressedWithStatus(c, http.StatusNotFound, service.EmptyMultiRoomDetail())
+			WriteOKCompressedWithStatus(
+				c, service.GameplayErrorStatus(err), service.EmptyMultiRoomDetail(),
+			)
+			return
+		}
+		if detail == nil {
+			WriteOKCompressedWithStatus(
+				c, http.StatusNotFound, service.EmptyMultiRoomDetail(),
+			)
 			return
 		}
 		WriteOKCompressed(c, detail, []any{}, []any{}, []any{}, true, false)
@@ -125,20 +160,24 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 
 	// POST /api/MultiRooms/Join
 	mr.POST("/Join", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		req, err := apiwire.ReadRequest[protocol.JoinMultiRoomPayload](c)
+		request, err := apiwire.ReadRequest[protocol.JoinMultiRoomPayload](c)
 		if err != nil {
 			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		okJoin, err := ls.JoinMultiRoom(c.Request.Context(), req.HashedRoomId)
+		outcome, err := gm.JoinMultiRoom(c.Request.Context(), p.AccountID, request)
 		if err != nil {
-			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: okJoin}, []any{}, []any{}, []any{})
+		WriteOK(
+			c, &protocol.BooleanResult{IsSuccess: outcome.IsSuccess()},
+			multiRoomBasicUpdates(outcome.Basic), []any{}, []any{},
+		)
 	})
 
 	// GET|POST /api/MultiRooms/Release
@@ -147,41 +186,64 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		okRel, err := ls.ReleaseMultiRoom(c.Request.Context(), p.PublicUserID, c.Query("hashedMultiRoomId"))
+		outcome, err := gm.ReleaseMultiRoom(
+			c.Request.Context(), p.AccountID, c.Query("hashedMultiRoomId"),
+		)
 		if err != nil {
-			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: okRel}, []any{}, []any{}, []any{})
+		WriteOK(
+			c, &protocol.BooleanResult{IsSuccess: outcome.IsSuccess()},
+			multiRoomBasicUpdates(outcome.ClearedBasic), []any{}, []any{},
+		)
 	}
 	mr.GET("/Release", releaseHandler)
 	mr.POST("/Release", releaseHandler)
 
 	// GET|POST /api/MultiRooms/Resignation
 	resignHandler := func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		okRes, err := ls.ResignMultiRoom(c.Request.Context(), c.Query("hashedMultiRoomId"))
+		outcome, err := gm.ResignMultiRoom(
+			c.Request.Context(), p.AccountID, c.Query("hashedMultiRoomId"),
+		)
 		if err != nil {
-			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: okRes}, []any{}, []any{}, []any{})
+		WriteOK(
+			c, &protocol.BooleanResult{IsSuccess: outcome.IsSuccess()},
+			[]any{}, []any{}, []any{},
+		)
 	}
 	mr.GET("/Resignation", resignHandler)
 	mr.POST("/Resignation", resignHandler)
 
 	// POST /api/MultiRooms/Send/Invite
 	mr.POST("/Send/Invite", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		if _, err := apiwire.ReadRequest[protocol.InviteMultiRoomPayload](c); err != nil {
+		request, err := apiwire.ReadRequest[protocol.InviteMultiRoomPayload](c)
+		if err != nil {
 			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		outcome, err := gm.InviteMultiRoom(
+			c.Request.Context(), p.AccountID, request.HashedUserIds,
+		)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		WriteOK(
+			c, &protocol.BooleanResult{IsSuccess: outcome.IsSuccess()},
+			[]any{}, []any{}, []any{},
+		)
 	})
 
 	// GET|POST /api/MultiRooms/Joined
@@ -190,9 +252,9 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		rooms, err := ls.ListMultiRooms(c.Request.Context(), p.PublicUserID)
+		rooms, err := gm.GetJoinedMultiRooms(c.Request.Context(), p.AccountID)
 		if err != nil {
-			c.Status(http.StatusInternalServerError)
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.MultiRoomJoinnedResult{})
 			return
 		}
 		WriteOK(c, rooms, []any{}, []any{}, []any{})
@@ -202,22 +264,40 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 
 	// GET|POST /api/MultiRooms/Invited
 	invitedHandler := func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		WriteOK(c, []*protocol.MultiRoomInvitedResult{}, []any{}, []any{}, []any{})
+		rooms, err := gm.GetInvitedMultiRooms(c.Request.Context(), p.AccountID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.MultiRoomInvitedResult{})
+			return
+		}
+		WriteOK(c, rooms, []any{}, []any{}, []any{})
 	}
 	mr.GET("/Invited", invitedHandler)
 	mr.POST("/Invited", invitedHandler)
 
 	// GET /api/MultiRoom/GetSearchMultiRooms, GET|POST /api/MultiRooms/Search
 	searchHandler := func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		rooms, err := ls.SearchMultiRooms(c.Request.Context(), c.Query("HashedRoomId"))
+		var liveMasterID *int64
+		if raw := c.Query("LiveMasterId"); raw != "" {
+			value, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				WriteOKWithStatus(c, http.StatusBadRequest, []*protocol.MultiRoomInformationResult{})
+				return
+			}
+			liveMasterID = &value
+		}
+		rooms, err := gm.SearchMultiRooms(
+			c.Request.Context(), p.AccountID, c.Query("HashedRoomId"), liveMasterID,
+		)
 		if err != nil {
-			c.Status(http.StatusInternalServerError)
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.MultiRoomInformationResult{})
 			return
 		}
 		WriteOK(c, rooms, []any{}, []any{}, []any{})
@@ -225,6 +305,13 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 	r.GET("/api/MultiRoom/GetSearchMultiRooms", auth.RequireSession(svc.DB), searchHandler)
 	mr.GET("/Search", searchHandler)
 	mr.POST("/Search", searchHandler)
+}
+
+func multiRoomBasicUpdates(basic *protocol.MultiRoomBasic) []protocol.IDataObjectUnion {
+	if basic == nil {
+		return []protocol.IDataObjectUnion{}
+	}
+	return []protocol.IDataObjectUnion{{Value: basic}}
 }
 
 func WriteOKCompressedWithStatus(c *gin.Context, statusCode int, payload any) {

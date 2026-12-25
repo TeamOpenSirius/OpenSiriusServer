@@ -13,7 +13,7 @@ import (
 // RegisterAuditionsLeaguesRoutes registers all routes from AuditionsController.cs (3)
 // and LeaguesController.cs (6).
 func RegisterAuditionsLeaguesRoutes(r *gin.Engine, svc *service.Container) {
-	ls := service.NewLiveService(svc)
+	gm := service.NewGameplayModesService(svc)
 
 	// AuditionsController: /api/Auditions/:auditionId
 	aud := r.Group("/api/Auditions/:auditionId", auth.RequireSession(svc.DB))
@@ -23,39 +23,62 @@ func RegisterAuditionsLeaguesRoutes(r *gin.Engine, svc *service.Container) {
 		if _, ok := MustPrincipal(c); !ok {
 			return
 		}
-		if _, ok := parseRouteQueryID(c, "auditionId", "auditionId"); !ok {
+		auditionID, ok := parseRouteQueryID(c, "auditionId", "auditionId")
+		if !ok {
 			WriteOKWithStatus(c, http.StatusBadRequest, service.EmptyAuditionClearedInfo())
 			return
 		}
-		WriteOK(c, service.EmptyAuditionClearedInfo(), []any{}, []any{}, []any{})
+		result, err := gm.GetAuditionInformation(c.Request.Context(), auditionID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), service.EmptyAuditionClearedInfo())
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 
 	// GET /api/Auditions/:auditionId/HighScoreParty
 	aud.GET("/HighScoreParty", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		if _, ok := parseRouteQueryID(c, "auditionId", "auditionId"); !ok {
+		auditionID, ok := parseRouteQueryID(c, "auditionId", "auditionId")
+		if !ok {
 			WriteOKWithStatus(c, http.StatusBadRequest, service.EmptyAuditionParty())
 			return
 		}
-		WriteOK(c, service.EmptyAuditionParty(), []any{}, []any{}, []any{})
+		result, err := gm.GetAuditionHighScoreParty(c.Request.Context(), p.AccountID, auditionID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), service.EmptyAuditionParty())
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 
 	// POST /api/Auditions/:auditionId/CopyTo/:uPartyId
 	aud.POST("/CopyTo/:uPartyId", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		if _, ok := parseRouteQueryID(c, "auditionId", "auditionId"); !ok {
+		auditionID, ok := parseRouteQueryID(c, "auditionId", "auditionId")
+		if !ok {
 			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		if _, ok := parseRouteQueryID(c, "uPartyId", "uPartyId"); !ok {
+		partyID, ok := parseRouteQueryID(c, "uPartyId", "uPartyId")
+		if !ok {
 			WriteOKWithStatus(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
-		WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{}, false, true)
+		result, err := gm.CopyAuditionHighScoreParty(
+			c.Request.Context(), p.AccountID, auditionID, partyID,
+		)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), &protocol.BooleanResult{IsSuccess: false})
+			return
+		}
+		WriteOKCompressed(c, result.Result, result.Updates, []any{}, []any{}, false, true)
 	})
 
 	// LeaguesController: /api/Leagues
@@ -63,10 +86,16 @@ func RegisterAuditionsLeaguesRoutes(r *gin.Engine, svc *service.Container) {
 
 	// GET /api/Leagues
 	lg.GET("", func(c *gin.Context) {
-		if _, ok := MustPrincipal(c); !ok {
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		WriteOK(c, service.EmptyLeagueReceiveResults(), []any{}, []any{}, []any{})
+		result, updates, err := gm.ReceiveLeagueRewards(c.Request.Context(), p.AccountID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), service.EmptyLeagueReceiveResults())
+			return
+		}
+		WriteOK(c, result, updates, []any{}, []any{})
 	})
 
 	// GET|POST /api/Leagues/TopMenuInformation, GET /api/Leagues/GetTopMenuInformation
@@ -75,7 +104,12 @@ func RegisterAuditionsLeaguesRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		WriteOK(c, ls.GetLeagueTopMenuInformation(c.Request.Context(), p.PublicUserID), []any{}, []any{}, []any{})
+		result, err := gm.GetLeagueTopMenuInformation(c.Request.Context(), p.AccountID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), nil)
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	}
 	lg.GET("/TopMenuInformation", topMenuHandler)
 	lg.GET("/GetTopMenuInformation", topMenuHandler)
@@ -86,11 +120,17 @@ func RegisterAuditionsLeaguesRoutes(r *gin.Engine, svc *service.Container) {
 		if _, ok := MustPrincipal(c); !ok {
 			return
 		}
-		if _, ok := parseRouteQueryID(c, "leagueMasterId", "leagueMasterId"); !ok {
+		leagueMasterID, ok := parseRouteQueryID(c, "leagueMasterId", "leagueMasterId")
+		if !ok {
 			WriteOKWithStatus(c, http.StatusBadRequest, []*protocol.LeaguePartyAndRankingResult{})
 			return
 		}
-		WriteOK(c, []*protocol.LeaguePartyAndRankingResult{}, []any{}, []any{}, []any{})
+		result, err := gm.GetLeagueGlobalRanking(c.Request.Context(), leagueMasterID)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.LeaguePartyAndRankingResult{})
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 
 	// POST /api/Leagues/GroupRanking/:leagueMasterId/:leagueGroupId
@@ -104,6 +144,13 @@ func RegisterAuditionsLeaguesRoutes(r *gin.Engine, svc *service.Container) {
 			WriteOKWithStatus(c, http.StatusBadRequest, []*protocol.LeaguePartyAndRankingResult{})
 			return
 		}
-		WriteOK(c, []*protocol.LeaguePartyAndRankingResult{}, []any{}, []any{}, []any{})
+		result, err := gm.GetLeagueGroupRanking(
+			c.Request.Context(), leagueMasterID, leagueGroupID,
+		)
+		if err != nil {
+			WriteOKWithStatus(c, service.GameplayErrorStatus(err), []*protocol.LeaguePartyAndRankingResult{})
+			return
+		}
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 }

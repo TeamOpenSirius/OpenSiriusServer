@@ -10,9 +10,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func inboxReceiveFailure(c *gin.Context, statusCode int) {
+	_ = apiwire.Result{
+		StatusCode: statusCode,
+		Payload:    &protocol.InboxReceiveResult{ReceivedThings: []*protocol.ReceivedThing{}, HasNotReceiveThings: true},
+	}.Write(c)
+}
+
+func operationIDFromContext(c *gin.Context) string {
+	for _, name := range []string{"X-Request-Id", "X-Correlation-Id", "X-Operation-Id", "X-Request-Sequence"} {
+		if v := c.GetHeader(name); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // RegisterItemsInboxesRoutes mounts ItemsController, PossessionsController, and InboxesController.
 func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
-	inv := service.NewInventoryService(svc)
+	pi := service.NewPartyInboxService(svc)
 	authMW := auth.RequireSession(svc.DB)
 
 	items := r.Group("/api/Items", authMW)
@@ -23,12 +39,12 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			itemID, iok := parseRouteID(c, "itemMasterId")
-			if !iok || !matchOptionalQueryID(c, "itemMasterId", itemID) {
+			if !iok || itemID <= 0 || !matchOptionalQueryID(c, "itemMasterId", itemID) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.UseBuffItem(c.Request.Context(), p.AccountID, itemID)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.UseBuffItem(c.Request.Context(), p.AccountID, itemID)
+			writePIBoolResult(c, res, err)
 		})
 
 		items.POST("/UseStaminaRecoveryItems", func(c *gin.Context) {
@@ -41,26 +57,36 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.UseStaminaRecoveryItems(c.Request.Context(), p.AccountID, payload.Items)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.UseStaminaRecoveryItems(c.Request.Context(), p.AccountID, payload.Items, operationIDFromContext(c))
+			writePIBoolResult(c, res, err)
 		})
 
 		items.POST("/ExchangeCharacterPiece", func(c *gin.Context) {
 			p, ok := MustPrincipal(c)
 			if !ok {
+				_ = apiwire.Result{
+					StatusCode: http.StatusUnauthorized,
+					Payload:    (*protocol.ReceivedThing)(nil),
+				}.Write(c)
 				return
 			}
 			itemMasterIDs, err := apiwire.ReadRequest[[]int64](c)
 			if err != nil {
-				WriteFault(c, http.StatusBadRequest, 400, "invalid request")
+				_ = apiwire.Result{
+					StatusCode: http.StatusBadRequest,
+					Payload:    (*protocol.ReceivedThing)(nil),
+				}.Write(c)
 				return
 			}
-			res, err := inv.ExchangeCharacterPiece(c.Request.Context(), p.AccountID, itemMasterIDs)
+			res, err := pi.ExchangeCharacterPiece(c.Request.Context(), p.AccountID, itemMasterIDs, operationIDFromContext(c))
 			if err != nil {
-				WriteFault(c, inventoryStatus(err), int32(inventoryStatus(err)), err.Error())
+				_ = apiwire.Result{
+					StatusCode: partyInboxStatus(err),
+					Payload:    (*protocol.ReceivedThing)(nil),
+				}.Write(c)
 				return
 			}
-			WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
+			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, false)
 		})
 	}
 
@@ -76,8 +102,8 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SetCostumeFavorite(c.Request.Context(), p.AccountID, payload.CostumeMasterId, payload.CharacterBaseMasterId, payload.SetFavorite)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.SetCostumeFavorite(c.Request.Context(), p.AccountID, payload.CostumeMasterId, payload.CharacterBaseMasterId, payload.SetFavorite)
+			writePIBoolResult(c, res, err)
 		})
 
 		poss.POST("/AddFavoriteStamp/:mStampId", func(c *gin.Context) {
@@ -86,12 +112,12 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			stampID, sok := parseRouteID(c, "mStampId")
-			if !sok || !matchOptionalQueryID(c, "mStampId", stampID) {
+			if !sok || stampID <= 0 || !matchOptionalQueryID(c, "mStampId", stampID) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.UpdateFavoriteStamp(c.Request.Context(), p.AccountID, stampID, true)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.AddFavoriteStamp(c.Request.Context(), p.AccountID, stampID)
+			writePIBoolResult(c, res, err)
 		})
 
 		poss.POST("/RemoveFavoriteStamp/:mStampId", func(c *gin.Context) {
@@ -100,12 +126,12 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			stampID, sok := parseRouteID(c, "mStampId")
-			if !sok || !matchOptionalQueryID(c, "mStampId", stampID) {
+			if !sok || stampID <= 0 || !matchOptionalQueryID(c, "mStampId", stampID) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.UpdateFavoriteStamp(c.Request.Context(), p.AccountID, stampID, false)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.RemoveFavoriteStamp(c.Request.Context(), p.AccountID, stampID)
+			writePIBoolResult(c, res, err)
 		})
 
 		poss.POST("/SortFavoriteStamps", func(c *gin.Context) {
@@ -118,8 +144,8 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				writeBoolFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.SortFavoriteStamps(c.Request.Context(), p.AccountID, payload.StampMasterIds)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.SortFavoriteStamps(c.Request.Context(), p.AccountID, payload.StampMasterIds)
+			writePIBoolResult(c, res, err)
 		})
 	}
 
@@ -130,8 +156,15 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 			if !ok {
 				return
 			}
-			res, err := inv.CheckInboxPackages(c.Request.Context(), p.AccountID)
-			writeInventoryBoolResult(c, res, err)
+			res, err := pi.CheckInboxPackages(c.Request.Context(), p.AccountID)
+			if err != nil {
+				_ = apiwire.Result{
+					StatusCode: partyInboxStatus(err),
+					Payload:    &protocol.BooleanResult{IsSuccess: false},
+				}.Write(c)
+				return
+			}
+			_ = apiwire.Result{StatusCode: http.StatusOK, Payload: res.Payload}.Write(c)
 		})
 
 		inboxes.POST("/BulkReceive", func(c *gin.Context) {
@@ -141,18 +174,12 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			payload, err := apiwire.ReadRequest[*protocol.BulkReceivePayload](c)
 			if err != nil || payload == nil || payload.InboxIds == nil {
-				_ = apiwire.Result{
-					StatusCode: http.StatusBadRequest,
-					Payload:    &protocol.InboxReceiveResult{ReceivedThings: []*protocol.ReceivedThing{}, HasNotReceiveThings: true},
-				}.Write(c)
+				inboxReceiveFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.ReceiveInboxes(c.Request.Context(), p.AccountID, payload.InboxIds)
+			res, err := pi.ReceiveInboxes(c.Request.Context(), p.AccountID, payload.InboxIds)
 			if err != nil {
-				_ = apiwire.Result{
-					StatusCode: inventoryStatus(err),
-					Payload:    &protocol.InboxReceiveResult{ReceivedThings: []*protocol.ReceivedThing{}, HasNotReceiveThings: true},
-				}.Write(c)
+				inboxReceiveFailure(c, partyInboxStatus(err))
 				return
 			}
 			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, true, true)
@@ -164,19 +191,13 @@ func RegisterItemsInboxesRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			inboxID, iok := parseRouteID(c, "inboxId")
-			if !iok || !matchOptionalQueryID(c, "inboxId", inboxID) {
-				_ = apiwire.Result{
-					StatusCode: http.StatusBadRequest,
-					Payload:    &protocol.InboxReceiveResult{ReceivedThings: []*protocol.ReceivedThing{}, HasNotReceiveThings: true},
-				}.Write(c)
+			if !iok || inboxID <= 0 || !matchOptionalQueryID(c, "inboxId", inboxID) {
+				inboxReceiveFailure(c, http.StatusBadRequest)
 				return
 			}
-			res, err := inv.ReceiveInboxes(c.Request.Context(), p.AccountID, []int64{inboxID})
+			res, err := pi.ReceiveInboxes(c.Request.Context(), p.AccountID, []int64{inboxID})
 			if err != nil {
-				_ = apiwire.Result{
-					StatusCode: inventoryStatus(err),
-					Payload:    &protocol.InboxReceiveResult{ReceivedThings: []*protocol.ReceivedThing{}, HasNotReceiveThings: true},
-				}.Write(c)
+				inboxReceiveFailure(c, partyInboxStatus(err))
 				return
 			}
 			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, true, true)
