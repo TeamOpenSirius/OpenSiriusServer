@@ -3,6 +3,7 @@ package handler
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/apiwire"
@@ -14,6 +15,7 @@ import (
 // RegisterEventsMissionsRoutes registers Events, NoneStoryEvents, and Missions endpoints.
 func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 	reqAuth := auth.RequireSession(svc.DB)
+	ems := service.NewEventsMissionsService(svc)
 
 	emptyRawRanking := func() *protocol.RawRankingResult {
 		return &protocol.RawRankingResult{
@@ -59,9 +61,28 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		return rid, true
 	}
+	writeServiceError := func(c *gin.Context, err error) {
+		status := service.EventMissionStatusCode(err)
+		WriteFault(c, status, int32(status), err.Error())
+	}
 	getAndPost := func(grp *gin.RouterGroup, path string, h gin.HandlerFunc) {
 		grp.GET(path, h)
 		grp.POST(path, h)
+	}
+	parseClearType := func(raw string) (int32, bool) {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "clear":
+			return 2, true
+		case "nomiss", "nomistake", "nomisstake", "fullcombo":
+			return 4, true
+		case "failed", "fail":
+			return 1, true
+		}
+		v, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || v < 1 || v > 4 {
+			return 0, false
+		}
+		return int32(v), true
 	}
 
 	// ---- EventsController (api/Events) ----
@@ -74,11 +95,15 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, valid := routeQueryValid(c, "routeStoryEventMasterId", "mStoryEventId")
 		if !valid {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid story event id")
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
 			return
 		}
-		_ = svc.MarkEventTipsRead(c.Request.Context(), p.AccountID, "story_event_tips", id)
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := ems.MarkEventTips(c.Request.Context(), p.AccountID, int32(protocol.EventTypes_StoryEvent), id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	ev.POST("/GetStoryEventMyRanking/:routeStoryEventMasterId", func(c *gin.Context) {
@@ -106,10 +131,30 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		WriteOK(c, emptyRawRanking(), []any{}, []any{}, []any{})
 	})
 	ev.POST("/GetStoryEventTopRanking/:mStoryEventId", func(c *gin.Context) {
-		WriteOK(c, emptyRawRanking(), []any{}, []any{}, []any{})
+		id, err := strconv.ParseInt(c.Param("mStoryEventId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid story event id")
+			return
+		}
+		rank, err := ems.TopEventRanking(c.Request.Context(), id, nil)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, rank, []any{}, []any{}, []any{})
 	})
 	ev.POST("/GetEventTopRanking", func(c *gin.Context) {
-		WriteOK(c, emptyRawRanking(), []any{}, []any{}, []any{})
+		id, err := strconv.ParseInt(c.Query("mEventId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid mEventId")
+			return
+		}
+		rank, err := ems.TopEventRanking(c.Request.Context(), id, nil)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, rank, []any{}, []any{}, []any{})
 	})
 	ev.POST("/GetEventNearRanking", func(c *gin.Context) {
 		WriteOK(c, emptyRawRanking(), []any{}, []any{}, []any{})
@@ -138,26 +183,56 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		WriteOK(c, emptyCharPointRanking(), []any{}, []any{}, []any{})
 	})
 	getAndPost(ev, "/CharacterPoint/GetInformation/:routeId", func(c *gin.Context) {
-		WriteOK(c, &protocol.CharacterPointEventInformationResult{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Param("routeId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid routeId")
+			return
+		}
+		res, err := ems.GetCharacterPointEventInformation(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/CharacterPoint/ReadTips/:routeId", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
 			return
 		}
-		id, _ := strconv.ParseInt(c.Param("routeId"), 10, 64)
-		_ = svc.MarkEventTipsRead(c.Request.Context(), p.AccountID, "char_point_event_tips", id)
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		id, err := strconv.ParseInt(c.Param("routeId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid routeId")
+			return
+		}
+		res, err := ems.MarkEventTips(c.Request.Context(), p.AccountID, int32(protocol.EventTypes_CharacterBasePoint), id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/CharacterPoint/SetCharacter/:routeEventId/:routeCharacterBaseId", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
 			return
 		}
-		eid := c.Param("routeEventId")
-		cid, _ := strconv.ParseInt(c.Param("routeCharacterBaseId"), 10, 64)
-		_ = svc.SaveEventState(c.Request.Context(), p.AccountID, "char_point_event_char", eid, cid, map[string]any{"character_base_master_id": cid})
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		eid, err := strconv.ParseInt(c.Param("routeEventId"), 10, 64)
+		cid, cerr := strconv.ParseInt(c.Param("routeCharacterBaseId"), 10, 64)
+		if err != nil || cerr != nil || eid <= 0 || cid <= 0 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid route ids")
+			return
+		}
+		res, err := ems.SetCharacterPointEventCharacter(c.Request.Context(), p.AccountID, eid, cid)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// Circle Event (note typo "Raking" preserved from C# controller)
@@ -176,10 +251,38 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		WriteOK(c, emptyCircleEventRanking(), []any{}, []any{}, []any{})
 	})
 	ev.POST("/CircleEvent/ReceiveCirclePointReward/:routeId", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, valid := routeQueryValid(c, "routeId", "circleEventMasterId")
+		if !valid {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ReceiveCircleEventCirclePointReward(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/CircleEvent/ResetMissionCount/:routeId", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, valid := routeQueryValid(c, "routeId", "circleEventMasterId")
+		if !valid {
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ResetCircleEventMissionCount(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// Generic Event ranking
@@ -251,38 +354,145 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
 	})
 	ev.POST("/BoxGacha/Reset/:routeId", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, valid := routeQueryValid(c, "routeId", "eventBoxGachaMasterId")
+		if !valid {
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ResetEventBoxGacha(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/BoxGacha/Roll/:routeId", func(c *gin.Context) {
-		WriteOK(c, &protocol.EventBoxGachaRollResult{
-			ReceivedThings:                      []*protocol.ReceivedThing{},
-			DrawnEventBoxGachaBoxThingMasterIds: []int64{},
-		}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, valid := routeQueryValid(c, "routeId", "eventBoxGachaDetailMasterId")
+		if !valid {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid box gacha detail id")
+			return
+		}
+		res, err := ems.RollEventBoxGacha(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/Camp/Select", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
 			return
 		}
-		eid := c.Query("eventMasterId")
-		camp, _ := strconv.Atoi(c.Query("campType"))
-		_ = svc.SaveEventState(c.Request.Context(), p.AccountID, "event_camp", eid, 0, map[string]any{"camp_type": camp})
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		eid, err := strconv.ParseInt(c.Query("eventMasterId"), 10, 64)
+		camp, cerr := strconv.ParseInt(c.Query("campType"), 10, 32)
+		if err != nil || cerr != nil || eid <= 0 {
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.SelectCamp(c.Request.Context(), p.AccountID, eid, int32(camp))
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/DugongRun/:routeCourseId/Clear/:routeClearType", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		cid, valid := routeQueryValid(c, "routeCourseId", "dugongRunCourseMasterId")
+		ct, cok := parseClearType(c.Param("routeClearType"))
+		if !valid || !cok {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.SaveDugongRunClearStatus(c.Request.Context(), p.AccountID, cid, ct)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/GrowStoryEventHighScoreBuffSetting/:routeStoryEventId/:routeBuffSettingId/:routeLevelTo", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		sid, err1 := strconv.ParseInt(c.Param("routeStoryEventId"), 10, 64)
+		bid, err2 := strconv.ParseInt(c.Param("routeBuffSettingId"), 10, 64)
+		lvl, err3 := strconv.ParseInt(c.Param("routeLevelTo"), 10, 32)
+		if err1 != nil || err2 != nil || err3 != nil || sid <= 0 || bid <= 0 || lvl <= 0 {
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.GrowStoryEventHighScoreBuffSetting(c.Request.Context(), p.AccountID, sid, bid, int32(lvl))
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/ReceiveStoryEventCircleMissionAllRewards/:routeId", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, valid := routeQueryValid(c, "routeId", "mStoryEventId")
+		if !valid {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ReceiveStoryEventCircleMissionAllRewards(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/ReceiveStoryEventCircleMissionReward/:routeStoryEventId/:routeRewardId", func(c *gin.Context) {
-		WriteOK(c, &protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		sid, valid1 := routeQueryValid(c, "routeStoryEventId", "mStoryEventId")
+		rid, valid2 := routeQueryValid(c, "routeRewardId", "receiveMStoryEventCircleMissionRewardId")
+		if !valid1 || !valid2 {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid story event circle mission reward ids")
+			return
+		}
+		res, err := ems.ReceiveStoryEventCircleMissionReward(c.Request.Context(), p.AccountID, sid, rid)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/ReceiveTotalPointEventReward", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, err := strconv.ParseInt(c.Query("mTotalPointEventId"), 10, 64)
+		if err != nil || id <= 0 {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ReceiveTotalPointEventReward(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	ev.POST("/TrialPartyEvent/EditParty", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -294,8 +504,12 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
 			return
 		}
-		_ = svc.SaveEventState(c.Request.Context(), p.AccountID, "trial_party_event", strconv.FormatInt(payload.TrialPartyEventStageMasterId, 10), payload.TrialPartyEventStageMasterId, payload)
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := ems.EditTrialPartyEventParty(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// ---- NoneStoryEventsController (api/NoneStoryEvents) ----
@@ -307,29 +521,90 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, valid := routeQueryValid(c, "routeEventMasterId", "mEventId")
 		if !valid {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid event id")
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
 			return
 		}
-		_ = svc.MarkEventTipsRead(c.Request.Context(), p.AccountID, "none_story_event_tips", id)
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		res, err := ems.MarkEventTips(c.Request.Context(), p.AccountID, 29, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// ---- MissionsController (api/Missions) ----
 	m := r.Group("/api/Missions", reqAuth)
 	m.POST("/MissionPassReceiveRewards/:routeMissionPassId", func(c *gin.Context) {
-		WriteOK(c, &protocol.MissionPassRewardsResult{
-			MissionPassRewards: []*protocol.ReceivedThing{},
-			RewardResult:       protocol.MissionPassRewardStatus_ReceiveSuccess,
-		}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		id, valid := routeQueryValid(c, "routeMissionPassId", "missionPassId")
+		if !valid {
+			WriteOK(c, &protocol.MissionPassRewardsResult{
+				MissionPassRewards: []*protocol.ReceivedThing{},
+				RewardResult:       protocol.MissionPassRewardStatus_NotReceived,
+			}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.MissionPassReceiveRewards(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	m.POST("/PickupActor/receiveRewards/:routeMissionMasterId/:routeDetailMasterId", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		mid, valid1 := routeQueryValid(c, "routeMissionMasterId", "mPickupCharacterMissionMasterId")
+		did, valid2 := routeQueryValid(c, "routeDetailMasterId", "mPickupCharacterMissionDetailMasterId")
+		if !valid1 || !valid2 {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ReceivePickupCharacterMissionRewards(c.Request.Context(), p.AccountID, mid, &did)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	m.POST("/PickupActor/bulkReceiveRewards/:routeMissionMasterId", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		mid, valid := routeQueryValid(c, "routeMissionMasterId", "mPickupCharacterMissionMasterId")
+		if !valid || c.Query("mPickupCharacterMissionMasterId") == "" {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ReceivePickupCharacterMissionRewards(c.Request.Context(), p.AccountID, mid, nil)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	m.POST("/ExchangeMissionPoint", func(c *gin.Context) {
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		unit, err := strconv.ParseInt(c.Query("unit"), 10, 32)
+		if err != nil || unit <= 0 {
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: false}, []any{}, []any{}, []any{})
+			return
+		}
+		res, err := ems.ExchangeMissionPoint(c.Request.Context(), p.AccountID, int32(unit))
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	m.POST("/:routeMissionId/receiveCurrentRewards", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -337,18 +612,52 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 			return
 		}
 		id, valid := routeQueryValid(c, "routeMissionId", "missionId")
-		if !valid {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid missionId")
+		if !valid || c.Query("missionId") == "" {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
 			return
 		}
-		rewards, err := svc.ReceiveMissionRewards(c.Request.Context(), p.AccountID, []int64{id})
+		res, err := ems.ReceiveMissionRewards(c.Request.Context(), p.AccountID, &id, nil, nil)
 		if err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			writeServiceError(c, err)
 			return
 		}
-		WriteOK(c, rewards, []any{}, []any{}, []any{})
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 	m.POST("/receiveRewards", func(c *gin.Context) {
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		catRaw := c.Query("missionCategory")
+		catVal, err := strconv.ParseInt(catRaw, 10, 32)
+		if catRaw == "" || err != nil || !validMissionCategory(protocol.MissionCategories(catVal)) {
+			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			return
+		}
+		cat := protocol.MissionCategories(catVal)
+		res, err := ems.ReceiveMissionRewards(c.Request.Context(), p.AccountID, nil, &cat, nil)
+		if err != nil {
+			writeServiceError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
+}
+
+func validMissionCategory(cat protocol.MissionCategories) bool {
+	switch cat {
+	case protocol.MissionCategories_Beginner,
+		protocol.MissionCategories_Normal,
+		protocol.MissionCategories_Limit,
+		protocol.MissionCategories_Daily,
+		protocol.MissionCategories_Weekly,
+		protocol.MissionCategories_SiriusDay,
+		protocol.MissionCategories_TheaterSirius,
+		protocol.MissionCategories_TheaterEden,
+		protocol.MissionCategories_TheaterGingaza,
+		protocol.MissionCategories_TheaterDenki:
+		return true
+	default:
+		return false
+	}
 }

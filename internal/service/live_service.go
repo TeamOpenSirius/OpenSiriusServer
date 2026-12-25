@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -136,7 +135,7 @@ func EmptyMultiRoomDetail() *protocol.MultiRoomDetailResult {
 	}
 }
 
-// StartLive creates an active live_sessions row and optionally consumes stamina.
+// StartLive creates an active live_sessions row and consumes stamina according to C# LiveStartService.
 func (s *LiveService) StartLive(
 	ctx context.Context,
 	userID int64,
@@ -147,97 +146,20 @@ func (s *LiveService) StartLive(
 	staminaRatio int32,
 	payload any,
 ) (*protocol.LiveUnit, *model.UserProfile, error) {
-	if userID <= 0 || liveMasterID < 0 {
-		return nil, nil, ErrLiveInvalidArgument
-	}
-	now := s.nowMs()
-	var payloadJSON *string
-	if payload != nil {
-		if raw, err := json.Marshal(payload); err == nil {
-			str := string(raw)
-			payloadJSON = &str
-		}
-	}
-
-	var updatedProfile *model.UserProfile
-	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {
-		if useStamina && staminaRatio > 0 {
-			var profile model.UserProfile
-			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("user_id = ?", userID).First(&profile).Error; err == nil {
-				required := staminaRatio
-				if profile.CurrentStamina < required {
-					return &InsufficientStaminaError{
-						Required: required,
-						Current:  profile.CurrentStamina,
-					}
-				}
-				profile.CurrentStamina -= required
-				profile.UpdatedAt = now
-				profile.Revision++
-				if err := tx.Save(&profile).Error; err != nil {
-					return err
-				}
-				updatedProfile = &profile
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-		}
-
-		sess := model.LiveSession{
-			ID:           newOpaqueID("live_"),
-			UserID:       userID,
-			LiveMasterID: liveMasterID,
-			PartyID:      partyID,
-			Mode:         mode,
-			Status:       liveSessionStatusActive,
-			PayloadJSON:  payloadJSON,
-			StartedAt:    now,
-		}
-		return tx.Create(&sess).Error
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-
-	return EmptyLiveUnit(now), updatedProfile, nil
+	return s.startLiveSession(ctx, userID, liveMasterID, partyID, mode, useStamina, staminaRatio, payload)
 }
 
-// StartTripleCastLive creates a triple-cast live session and returns empty ordered LiveUnits.
+// StartTripleCastLive creates a triple-cast live session with three ordered party LiveUnits.
 func (s *LiveService) StartTripleCastLive(
 	ctx context.Context,
 	userID int64,
 	liveMasterID int64,
 	tripleCastMasterID int64,
 ) (*protocol.StartTripleCastLiveResult, error) {
-	if userID <= 0 || liveMasterID <= 0 || tripleCastMasterID <= 0 {
-		return nil, ErrLiveInvalidArgument
-	}
-	now := s.nowMs()
-	raw, _ := json.Marshal(map[string]int64{
-		"mLiveId":       liveMasterID,
-		"mTripleCastId": tripleCastMasterID,
-	})
-	payloadStr := string(raw)
-	sess := model.LiveSession{
-		ID:           newOpaqueID("tc_"),
-		UserID:       userID,
-		LiveMasterID: liveMasterID,
-		PartyID:      0,
-		Mode:         LiveModeTripleCast,
-		Status:       liveSessionStatusActive,
-		PayloadJSON:  &payloadStr,
-		StartedAt:    now,
-	}
-	if err := s.c.DB.WithContext(ctx).Create(&sess).Error; err != nil {
-		return nil, err
-	}
-	return &protocol.StartTripleCastLiveResult{
-		LiveUnits: []*protocol.LiveUnitWithOrder{},
-	}, nil
+	return s.startTripleCastSession(ctx, userID, liveMasterID, tripleCastMasterID)
 }
 
-// FinishLive completes the caller's latest active live session and persists a live_results row.
+// FinishLive completes the caller's latest live session and runs full Live settlement.
 func (s *LiveService) FinishLive(
 	ctx context.Context,
 	userID int64,
@@ -245,62 +167,14 @@ func (s *LiveService) FinishLive(
 	maxCombo int32,
 	isCleared bool,
 ) (*protocol.FinishLiveResult, error) {
-	now := s.nowMs()
-	var isHighScore bool
-	clearLamp := protocol.ClearLamps_None
-	if isCleared {
-		clearLamp = protocol.ClearLamps_Clear
+	if userID <= 0 || score < 0 || maxCombo < 0 {
+		return nil, ErrLiveInvalidArgument
 	}
-
-	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {
-		var sess model.LiveSession
-		var sessID *string
-		liveMasterID := int64(0)
-		err := tx.Where("user_id = ? AND status = ?", userID, liveSessionStatusActive).
-			Order("started_at DESC").First(&sess).Error
-		if err == nil {
-			sessID = &sess.ID
-			liveMasterID = sess.LiveMasterID
-			if err := tx.Model(&sess).Updates(map[string]any{
-				"status":      liveSessionStatusFinished,
-				"finished_at": now,
-			}).Error; err != nil {
-				return err
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-
-		var prevBest model.LiveResult
-		prevErr := tx.Where("user_id = ? AND live_master_id = ?", userID, liveMasterID).
-			Order("score DESC").First(&prevBest).Error
-		if errors.Is(prevErr, gorm.ErrRecordNotFound) || (prevErr == nil && score > prevBest.Score) {
-			isHighScore = true
-		}
-
-		res := model.LiveResult{
-			UserID:       userID,
-			SessionID:    sessID,
-			LiveMasterID: liveMasterID,
-			Score:        score,
-			MaxCombo:     maxCombo,
-			ClearType:    int32(clearLamp),
-			CreatedAt:    now,
-		}
-		return tx.Create(&res).Error
+	return s.finishLiveCore(ctx, userID, &finishLiveInput{
+		Score:     score,
+		MaxCombo:  maxCombo,
+		IsCleared: isCleared,
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	return &protocol.FinishLiveResult{
-		LeagueRewards:     []*protocol.ReceivedThing{},
-		ClearLamp:         clearLamp,
-		RateGrade:         protocol.AchievementRateGrades_None,
-		IsHighScore:       isHighScore,
-		AuditionRewards:   []*protocol.ReceivedThing{},
-		StoryEventRewards: []*protocol.ReceivedThing{},
-	}, nil
 }
 
 // FinishAnotherNotationLive completes an another-notation live run.
@@ -309,61 +183,12 @@ func (s *LiveService) FinishAnotherNotationLive(
 	userID int64,
 	anotherNotationMasterID int64,
 ) (*protocol.FinishLiveResult, error) {
-	now := s.nowMs()
-	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {
-		var sess model.LiveSession
-		var sessID *string
-		err := tx.Where("user_id = ? AND status = ?", userID, liveSessionStatusActive).
-			Order("started_at DESC").First(&sess).Error
-		if err == nil {
-			sessID = &sess.ID
-			if err := tx.Model(&sess).Updates(map[string]any{
-				"status":      liveSessionStatusFinished,
-				"finished_at": now,
-			}).Error; err != nil {
-				return err
-			}
-		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
-		}
-
-		return tx.Create(&model.LiveResult{
-			UserID:       userID,
-			SessionID:    sessID,
-			LiveMasterID: anotherNotationMasterID,
-			Score:        0,
-			MaxCombo:     0,
-			ClearType:    int32(protocol.ClearLamps_Clear),
-			CreatedAt:    now,
-		}).Error
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	return &protocol.FinishLiveResult{
-		LeagueRewards:     []*protocol.ReceivedThing{},
-		ClearLamp:         protocol.ClearLamps_Clear,
-		RateGrade:         protocol.AchievementRateGrades_None,
-		AuditionRewards:   []*protocol.ReceivedThing{},
-		StoryEventRewards: []*protocol.ReceivedThing{},
-	}, nil
+	return s.finishAnotherNotationSession(ctx, userID, anotherNotationMasterID, nil)
 }
 
 // RetireLive marks all active live sessions for userID as retired.
 func (s *LiveService) RetireLive(ctx context.Context, userID int64) (bool, error) {
-	now := s.nowMs()
-	err := s.c.DB.WithContext(ctx).
-		Model(&model.LiveSession{}).
-		Where("user_id = ? AND status = ?", userID, liveSessionStatusActive).
-		Updates(map[string]any{
-			"status":      liveSessionStatusRetired,
-			"finished_at": now,
-		}).Error
-	if err != nil {
-		return false, err
-	}
-	return true, nil
+	return s.retireLiveSessions(ctx, userID)
 }
 
 // EditBookmark upserts the caller's music bookmark flag in music_states.
@@ -396,14 +221,20 @@ func (s *LiveService) GetCourseRanking(ctx context.Context, musicCourseID int64)
 	if musicCourseID <= 0 {
 		return []*protocol.CourseRankingResult{}, ErrLiveInvalidArgument
 	}
-	var rows []model.LiveResult
-	if err := s.c.DB.WithContext(ctx).
-		Where("live_master_id = ?", musicCourseID).
-		Order("score DESC, created_at ASC").
-		Limit(50).
-		Find(&rows).Error; err != nil {
-		return []*protocol.CourseRankingResult{}, err
+	type courseRow struct {
+		Score     int64 `gorm:"column:score"`
+		CreatedAt int64 `gorm:"column:accepted_at"`
+		UserID    int64 `gorm:"column:public_user_id"`
 	}
+	var rows []courseRow
+	_ = s.c.DB.WithContext(ctx).Raw(`
+		SELECT r.score, r.accepted_at, COALESCE(a.public_user_id, r.user_id) AS public_user_id
+		FROM live_results r
+		LEFT JOIN auth_accounts a ON a.id = r.user_id
+		WHERE r.live_master_id = ? OR r.session_id IN (SELECT id FROM live_sessions WHERE live_master_id = ?)
+		ORDER BY r.score DESC, r.accepted_at ASC
+		LIMIT 50
+	`, musicCourseID, musicCourseID).Scan(&rows).Error
 	out := make([]*protocol.CourseRankingResult, 0, len(rows))
 	for i, r := range rows {
 		out = append(out, &protocol.CourseRankingResult{
@@ -434,18 +265,15 @@ func (s *LiveService) UpdateClearLamp(ctx context.Context, userID, multiLiveID i
 	if multiLiveID <= 0 {
 		return nil, ErrLiveInvalidArgument
 	}
-	var best model.LiveResult
-	err := s.c.DB.WithContext(ctx).
-		Where("user_id = ?", userID).
-		Order("clear_type DESC").
-		First(&best).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return &protocol.UpdateClearLampResult{ClearLamp: protocol.ClearLamps_None}, nil
-	}
+	accountID, err := s.resolveAccountID(ctx, s.c.DB, userID)
 	if err != nil {
 		return nil, err
 	}
-	return &protocol.UpdateClearLampResult{ClearLamp: protocol.ClearLamps(best.ClearType)}, nil
+	var best int32
+	if err := s.c.DB.WithContext(ctx).Raw(`SELECT COALESCE(MAX(clear_lamp), 0) FROM live_stage_states WHERE user_id = ?`, accountID).Row().Scan(&best); err != nil {
+		return &protocol.UpdateClearLampResult{ClearLamp: protocol.ClearLamps_None}, nil
+	}
+	return &protocol.UpdateClearLampResult{ClearLamp: protocol.ClearLamps(best)}, nil
 }
 
 // MatchingGhostLive returns a default ghost live matching response.

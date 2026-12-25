@@ -6,13 +6,18 @@ import (
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"github.com/gin-gonic/gin"
 )
 
 // RegisterEpisodesComicsRoutes registers Episodes and Comics endpoints.
 func RegisterEpisodesComicsRoutes(r *gin.Engine, svc *service.Container) {
 	reqAuth := auth.RequireSession(svc.DB)
+	ems := service.NewEventsMissionsService(svc)
+
+	writeDomainError := func(c *gin.Context, err error) {
+		status := service.EventMissionStatusCode(err)
+		WriteFault(c, status, int32(status), err.Error())
+	}
 
 	validEpisodeIDs := func(c *gin.Context) (int64, bool) {
 		rid, err := strconv.ParseInt(c.Param("routeEpisodeMasterId"), 10, 64)
@@ -31,9 +36,9 @@ func RegisterEpisodesComicsRoutes(r *gin.Engine, svc *service.Container) {
 			WriteFault(c, http.StatusBadRequest, 400, "invalid episodeMasterId")
 			return
 		}
-		res, err := svc.GetEpisodeDetails(c.Request.Context(), id)
+		res, err := ems.GetEpisodeDetails(c.Request.Context(), id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			writeDomainError(c, err)
 			return
 		}
 		WriteOK(c, res, []any{}, []any{}, []any{})
@@ -51,11 +56,12 @@ func RegisterEpisodesComicsRoutes(r *gin.Engine, svc *service.Container) {
 			WriteFault(c, http.StatusBadRequest, 400, "invalid episodeMasterId")
 			return
 		}
-		if err := svc.MarkEpisodeRead(c.Request.Context(), p.AccountID, id); err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+		res, err := ems.ReadEpisode(c.Request.Context(), p.AccountID, id, false)
+		if err != nil {
+			writeDomainError(c, err)
 			return
 		}
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	ep.POST("/ReadAll", func(c *gin.Context) {
@@ -68,11 +74,12 @@ func RegisterEpisodesComicsRoutes(r *gin.Engine, svc *service.Container) {
 			WriteFault(c, http.StatusBadRequest, 400, "invalid episodeMasterId")
 			return
 		}
-		if err := svc.MarkEpisodeRead(c.Request.Context(), p.AccountID, id); err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+		res, err := ems.ReadEpisode(c.Request.Context(), p.AccountID, id, true)
+		if err != nil {
+			writeDomainError(c, err)
 			return
 		}
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 
 	// ---- ComicsController (api/Comics) ----
@@ -87,16 +94,17 @@ func RegisterEpisodesComicsRoutes(r *gin.Engine, svc *service.Container) {
 			WriteFault(c, http.StatusBadRequest, 400, "invalid episodeId")
 			return
 		}
-		if q := c.Query("mComicEpisodeId"); q != "" {
-			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
-				WriteFault(c, http.StatusBadRequest, 400, "mismatched mComicEpisodeId")
-				return
-			}
-		}
-		if err := svc.MarkComicRead(c.Request.Context(), p.AccountID, id); err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+		q := c.Query("mComicEpisodeId")
+		qid, qerr := strconv.ParseInt(q, 10, 64)
+		if q == "" || qerr != nil || qid <= 0 || qid != id {
+			WriteFault(c, http.StatusBadRequest, 400, "invalid or mismatched mComicEpisodeId")
 			return
 		}
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		res, err := ems.ReadComic(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeDomainError(c, err)
+			return
+		}
+		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
 	})
 }
