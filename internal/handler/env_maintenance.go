@@ -18,23 +18,37 @@ func RegisterEnvMaintenanceRoutes(r *gin.Engine, svc *service.Container) {
 			if c.Request.TLS != nil {
 				apiBase = "https://" + c.Request.Host
 			}
-			result := &protocol.EnvironmentResult{
-				ApplicationVersion:     "2.30.1",
-				AssetVersion:           "1.96.0",
-				ApiEndpoint:            apiBase,
-				MaintenanceApiEndpoint: apiBase + "/api/Maintenance",
-				NewsApiEndpoint:        apiBase + "/api/Home",
-				IsMaintenance:          false,
-				MasterDataUrl:          apiBase + "/master-data/production",
-				StaticContentUrl:       apiBase,
-				AssetUrl:               apiBase,
-				IsAppReview:            false,
-				PhotoContentUrl:        apiBase,
-				MultiRealTimeServerUrl: apiBase,
-				ExternalPaymentUrl:     apiBase,
+			result := []any{
+				"2.30.1",
+				"1.96.0",
+				apiBase,
+				apiBase + "/api/Maintenance",
+				nil,
+				false,
+				apiBase + "/master-data/production",
+				apiBase,
+				apiBase,
+				false,
+				apiBase,
+				apiBase,
+				apiBase,
 			}
 			if strings.EqualFold(c.Query("format"), "json") {
-				c.JSON(http.StatusOK, result)
+				c.JSON(http.StatusOK, gin.H{
+					"applicationVersion":     "2.30.1",
+					"assetVersion":           "1.96.0",
+					"apiEndpoint":            apiBase,
+					"maintenanceApiEndpoint": apiBase + "/api/Maintenance",
+					"newsApiEndpoint":        nil,
+					"isMaintenance":          false,
+					"masterDataUrl":          apiBase + "/master-data/production",
+					"staticContentUrl":       apiBase,
+					"assetUrl":               apiBase,
+					"isAppReview":            false,
+					"photoContentUrl":        apiBase,
+					"multiRealTimeServerUrl": apiBase,
+					"externalPaymentUrl":     apiBase,
+				})
 				return
 			}
 			WriteOK(c, result, nil, nil, nil)
@@ -54,12 +68,12 @@ func RegisterEnvMaintenanceRoutes(r *gin.Engine, svc *service.Container) {
 	{
 		getMaint := func(c *gin.Context) {
 			res := gin.H{
-				"IsMaintenance":     false,
-				"Title":             "",
-				"Message":           "",
-				"StartAt":           nil,
-				"EndAt":             nil,
-				"RetryAfterSeconds": 0,
+				"isMaintenance":     false,
+				"title":             "服务器维护中",
+				"message":           "服务器正在维护，请稍后再试。",
+				"startAt":           nil,
+				"endAt":             nil,
+				"retryAfterSeconds": 300,
 			}
 			wantsHTML := strings.EqualFold(c.Query("format"), "html") ||
 				strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/html")
