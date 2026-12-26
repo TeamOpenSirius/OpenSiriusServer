@@ -3,16 +3,17 @@ package realtime
 import (
 	"context"
 	"fmt"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
-	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
+	"sync"
+	"sync/atomic"
+	"time"
 )
+
+/////////////////// MultiLive Hub Registration And Membership ///////////////////
 
 const (
 	connKeyMultiLiveHallID    = "multilive:hall_id"
@@ -43,7 +44,7 @@ const (
 
 // MultiLiveHub implements MagicOnion IMultiLiveHub over MagicGonion.
 type MultiLiveHub struct {
-	svc *service.Container
+	svc *deps.Deps
 	hub *magicgonion.HubBuilder
 
 	mu          sync.RWMutex
@@ -53,7 +54,7 @@ type MultiLiveHub struct {
 }
 
 // NewMultiLiveHub constructs and registers all IMultiLiveHub methods from pkg/protocol.
-func NewMultiLiveHub(svc *service.Container) *MultiLiveHub {
+func NewMultiLiveHub(svc *deps.Deps) *MultiLiveHub {
 	h := &MultiLiveHub{
 		svc:   svc,
 		hub:   magicgonion.NewHub(protocol.HubService_IMultiLiveHub),

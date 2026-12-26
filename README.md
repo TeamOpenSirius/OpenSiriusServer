@@ -57,19 +57,31 @@ Status legend:
 ├── pkg/                  # Exported reusable core packages
 │   ├── apiwire/          # 5-segment MessagePack wire format, request decoding, LZ4
 │   ├── auth/             # Session authentication middleware & principal helpers
-│   ├── config/           # Core YAML configuration
-│   ├── core/             # Zap logger & JST game clock
-│   ├── db/               # PostgreSQL GORM connection & 79 embedded SQL migrations
+│   ├── config/           # Core YAML configuration (server, DB, MasterData, episodes)
+│   ├── core/             # Zap logger, JST game clock & wire-time helpers
+│   ├── db/               # PostgreSQL GORM connection, tx/ID helpers & 79 embedded SQL migrations
 │   ├── masterdata/       # Lock-free MasterDatabase store backed by MasterGory
 │   ├── model/            # Shared GORM persistence models
 │   ├── protocol/         # Generated MessagePack models, enums, unions, MasterDatabase, Hub constants
-│   └── server/           # Composable App runtime (HTTP + MagicGonion + extension hooks)
-└── internal/             # Core game domain implementation
-    ├── handler/          # Gin HTTP route handlers (router.go wires all domains)
-    ├── service/          # Domain services
-    ├── realtime/         # MagicGonion StreamingHub implementations
-    ├── model/            # Reserved internal models
-    └── worker/           # Reserved background maintenance workers
+│   └── server/           # Composable App runtime (HTTP + MagicGonion + vertical route wiring)
+└── internal/             # Idiomatic vertical-slice domain packages (all files <= 650 LOC)
+    ├── deps/             # Shared runtime dependencies
+    ├── xerr/             # Unified domain Result[T] & StatusError
+    ├── httpwire/         # Shared Gin response & parameter helpers
+    ├── account/          # Account, Login, Player, Profiles, Environment & Maintenance
+    ├── userdata/         # /api/data/master, /api/data/user, Home & new-user initialization
+    ├── character/        # Characters, CharacterBases & CharacterMissions
+    ├── poster/           # Posters & Accessories
+    ├── party/            # Parties, Lessons, Items, Possessions & Inboxes
+    ├── live/             # Lives, scoring, rewards, timing & course rankings
+    ├── gameplay/         # Auditions, Leagues, TripleCast & MultiRooms
+    ├── gacha/            # Gachas & Roulettes
+    ├── shop/             # Shops & FlashSale
+    ├── event/            # Events, NoneStoryEvents, Missions, Episodes & Comics
+    ├── circle/           # Circles, membership, support & theater
+    ├── friend/           # Friends, requests, blocks & friend invitations
+    ├── photo/            # Photo generation, album & static asset serving
+    └── realtime/         # MagicGonion StreamingHub implementations (Common, Circle, MultiLive)
 ```
 
 ## Requirements

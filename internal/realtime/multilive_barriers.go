@@ -2,11 +2,12 @@ package realtime
 
 import (
 	"context"
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"sort"
 	"time"
-
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 )
+
+/////////////////// MultiLive Barriers And Maintenance ///////////////////
 
 type multiLiveBarrierStage int32
 

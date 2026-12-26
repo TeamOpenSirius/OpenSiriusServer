@@ -9,9 +9,8 @@ import (
 	"time"
 
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
-	"github.com/TeamOpenSirius/OpenSiriusServer/internal/handler"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/realtime"
-	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/config"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/core"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
@@ -28,7 +27,6 @@ type Deps struct {
 	Logger     *zap.Logger
 	DB         *gorm.DB
 	MasterData *masterdata.Store
-	Services   *service.Container
 }
 
 // RouteMounter registers additional HTTP routes on the shared Gin engine.
@@ -41,7 +39,8 @@ type Worker func(ctx context.Context, deps *Deps) error
 // Downstream deployments can attach custom middleware, routes, hub filters, and workers
 // without forking core game logic.
 type App struct {
-	deps *Deps
+	deps         *Deps
+	internalDeps *deps.Deps
 
 	httpMiddlewares []gin.HandlerFunc
 	routeMounters   []RouteMounter
@@ -76,16 +75,17 @@ func NewApp(cfg config.Config) (*App, error) {
 		}
 	}
 
+	coreDeps := deps.New(cfg, logger, gdb, mdStore)
 	app := &App{
 		deps: &Deps{
 			Config:     cfg,
 			Logger:     logger,
 			DB:         gdb,
 			MasterData: mdStore,
-			Services:   service.NewContainer(cfg, logger, gdb, mdStore),
 		},
+		internalDeps: coreDeps,
 	}
-	realtime.RegisterAllHubs(app.deps.Services, func(hub *magicgonion.HubBuilder) {
+	realtime.RegisterAllHubs(coreDeps, func(hub *magicgonion.HubBuilder) {
 		app.RegisterHub(hub)
 	})
 	return app, nil
@@ -139,7 +139,7 @@ func (a *App) BuildRouter() *gin.Engine {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 
-	handler.RegisterAllRoutes(r, a.deps.Services)
+	registerCoreRoutes(r, a.internalDeps)
 
 	for _, mount := range a.routeMounters {
 		mount(r, a.deps)

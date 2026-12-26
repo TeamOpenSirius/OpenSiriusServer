@@ -57,19 +57,31 @@ OpenSirius Server 是一个面向协议分析、数据结构研究、后端实�
 ├── pkg/                  # 导出的可复用核心包
 │   ├── apiwire/          # 5 段式 MessagePack 编码、请求解析、LZ4
 │   ├── auth/             # 会话鉴权中间件与 Principal 辅助
-│   ├── config/           # 核心 YAML 配置
-│   ├── core/             # Zap 日志与 JST 游戏时钟
-│   ├── db/               # PostgreSQL GORM 连接与 79 个内嵌 SQL 迁移
+│   ├── config/           # 核心 YAML 配置（服务、数据库、MasterData、剧情索引）
+│   ├── core/             # Zap 日志、JST 游戏时钟与线协议时间工具
+│   ├── db/               # PostgreSQL GORM 连接、事务/ID 分配器与 79 个内嵌 SQL 迁移
 │   ├── masterdata/       # 基于 MasterGory 的无锁 MasterDatabase 存储
 │   ├── model/            # 共享 GORM 持久化模型
 │   ├── protocol/         # 生成的 MessagePack 模型、枚举、Union、MasterDatabase、Hub 常量
-│   └── server/           # 可组合 App 运行时（HTTP + MagicGonion + 扩展钩子）
-└── internal/             # 核心游戏业务实现
-    ├── handler/          # Gin HTTP 路由处理器
-    ├── service/          # 领域服务层
-    ├── realtime/         # MagicGonion StreamingHub 实现
-    ├── model/            # 预留内部模型
-    └── worker/           # 预留后台维护任务
+│   └── server/           # 可组合 App 运行时（HTTP + MagicGonion + 垂直领域路由装配）
+└── internal/             # 按领域垂直分包的业务实现（全部非生成文件 <= 650 行）
+    ├── deps/             # 共享运行时依赖
+    ├── xerr/             # 统一领域 Result[T] 与 StatusError
+    ├── httpwire/         # 统一 Gin 线协议与参数解析工具
+    ├── account/          # 账号、登录、玩家、资料、环境与维护
+    ├── userdata/         # /api/data/master、/api/data/user、主页与新用户初始化
+    ├── character/        # 角色、角色基础与角色任务
+    ├── poster/           # 海报与饰品
+    ├── party/            # 编队、课程、道具、持有物与礼物箱
+    ├── live/             # Live 演出、打分、奖励、时序与组曲排行
+    ├── gameplay/         # 试镜、联赛、TripleCast 与多人房间
+    ├── gacha/            # 抽卡与转盘
+    ├── shop/             # 商店与限时特卖
+    ├── event/            # 剧情/非剧情活动、任务引擎、剧情与漫画
+    ├── circle/           # 剧团管理、成员、应援与剧场
+    ├── friend/           # 好友、申请、拉黑与好友邀请
+    ├── photo/            # 摄影生成、相册与静态资源
+    └── realtime/         # MagicGonion StreamingHub 实现（Common / Circle / MultiLive）
 ```
 
 ## 快速开始

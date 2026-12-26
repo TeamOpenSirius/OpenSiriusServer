@@ -3,12 +3,8 @@ package realtime
 import (
 	"context"
 	"errors"
-	"strings"
-	"sync"
-	"time"
-
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
-	"github.com/TeamOpenSirius/OpenSiriusServer/internal/service"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
@@ -16,7 +12,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"gorm.io/gorm"
+	"strings"
+	"sync"
+	"time"
 )
+
+/////////////////// Common Hub Authentication And Presence ///////////////////
 
 const (
 	commonGroupName          = "common"
@@ -39,7 +40,7 @@ type realtimeSessionPrincipal struct {
 
 // CommonHub implements MagicOnion ICommonHub over MagicGonion.
 type CommonHub struct {
-	svc *service.Container
+	svc *deps.Deps
 	hub *magicgonion.HubBuilder
 
 	mu      sync.RWMutex
@@ -47,7 +48,7 @@ type CommonHub struct {
 }
 
 // NewCommonHub constructs and registers all ICommonHub methods from pkg/protocol.
-func NewCommonHub(svc *service.Container) *CommonHub {
+func NewCommonHub(svc *deps.Deps) *CommonHub {
 	h := &CommonHub{
 		svc:     svc,
 		hub:     magicgonion.NewHub(protocol.HubService_ICommonHub),
@@ -63,7 +64,7 @@ func NewCommonHub(svc *service.Container) *CommonHub {
 // Builder returns the underlying MagicGonion HubBuilder.
 func (h *CommonHub) Builder() *magicgonion.HubBuilder { return h.hub }
 
-func realtimeNowUTC(svc *service.Container) time.Time {
+func realtimeNowUTC(svc *deps.Deps) time.Time {
 	if svc != nil && svc.Clock != nil {
 		return svc.Clock.NowUTC().UTC()
 	}
@@ -85,7 +86,7 @@ func realtimeBearerToken(headers metadata.MD) string {
 
 func authenticateRealtime(
 	ctx context.Context,
-	svc *service.Container,
+	svc *deps.Deps,
 	headers metadata.MD,
 	previous *realtimeSessionPrincipal,
 ) (*realtimeSessionPrincipal, error) {
@@ -229,7 +230,7 @@ func authenticateRealtime(
 
 func registerRealtimePresence(
 	ctx context.Context,
-	svc *service.Container,
+	svc *deps.Deps,
 	connectionID string,
 	accountID int64,
 	hubKind int32,
@@ -252,7 +253,7 @@ func registerRealtimePresence(
 	`, connectionID, accountID, hubKind, nowMs, nowMs, expiresAt).Error
 }
 
-func cleanupRealtimePresence(svc *service.Container, connectionID string, accountID int64) error {
+func cleanupRealtimePresence(svc *deps.Deps, connectionID string, accountID int64) error {
 	if svc == nil || svc.DB == nil {
 		return nil
 	}
