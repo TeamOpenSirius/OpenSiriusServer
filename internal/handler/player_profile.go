@@ -15,6 +15,7 @@ import (
 // RegisterPlayerProfileRoutes registers routes from PlayerController and ProfilesController.
 func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 	dataSvc := service.NewUserDataService(svc)
+	accountSvc := service.NewAccountService(svc)
 	requireAuth := auth.RequireSession(svc.DB)
 
 	player := r.Group("/api/Player", requireAuth)
@@ -48,16 +49,16 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			payload, err := apiwire.ReadRequest[protocol.UpdateHomeDisplayPreferencePayload](c)
-			if err != nil {
-				WriteFault(c, http.StatusBadRequest, http.StatusBadRequest, "invalid payload")
+			if err != nil || !accountSvc.ValidateHomeDisplayPreference(payload) {
+				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
 			updated, err := dataSvc.UpdateHomeDisplayPreference(c.Request.Context(), p.AccountID, payload)
 			if err != nil {
-				c.Status(http.StatusInternalServerError)
+				writePlayerApiFailure(c, http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{updated}, nil, nil)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Value: updated}}, nil, nil)
 		})
 
 		player.POST("/SetHomeBGM", func(c *gin.Context) {
@@ -89,21 +90,16 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			payload, err := apiwire.ReadRequest[protocol.UpdateTutorialPayload](c)
-			if err != nil {
-				WriteFault(c, http.StatusBadRequest, http.StatusBadRequest, "invalid payload")
+			if err != nil || !accountSvc.IsAllowedTutorialStatus(payload.TutorialStatus) {
+				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
 			updated, err := dataSvc.UpdateTutorial(c.Request.Context(), p.AccountID, payload.TutorialStatus)
 			if err != nil {
-				var de *service.DomainError
-				if errors.As(err, &de) {
-					WriteFault(c, de.StatusCode, int32(de.StatusCode), de.Reason)
-					return
-				}
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []any{updated}, nil, nil, false, true)
+			WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Value: updated}}, nil, nil, false, true)
 		})
 
 		updateTime := func(c *gin.Context) {
@@ -178,21 +174,31 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			payload, err := apiwire.ReadRequest[protocol.EditUserProfilePayload](c)
-			if err != nil {
-				WriteFault(c, http.StatusBadRequest, http.StatusBadRequest, "invalid payload")
+			if err != nil || !accountSvc.ValidateEditProfile(payload) {
+				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
 			updated, err := dataSvc.EditProfile(c.Request.Context(), p.AccountID, payload)
 			if err != nil {
 				var de *service.DomainError
 				if errors.As(err, &de) {
-					WriteFault(c, de.StatusCode, int32(de.StatusCode), de.Reason)
+					writePlayerApiFailure(c, de.StatusCode)
 					return
 				}
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{updated}, nil, nil)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Value: updated}}, nil, nil)
 		})
 	}
+}
+
+func writePlayerApiFailure(c *gin.Context, statusCode int) {
+	_ = apiwire.Result{
+		StatusCode: statusCode,
+		Payload:    &protocol.BooleanResult{IsSuccess: false},
+		Updates:    []any{},
+		Deletes:    []any{},
+		Effects:    []any{},
+	}.Write(c)
 }

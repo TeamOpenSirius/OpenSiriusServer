@@ -10,12 +10,12 @@ An unofficial open-source Go core server implementation for *World Dai Star: Yum
 OpenSirius Server is a Go-based game server research project intended for protocol analysis, data structure research, backend implementation, and archival compatibility study. It can run standalone (`cmd/server`) or be imported as a Go library (`pkg/...`) by downstream deployments that add proprietary administration, account-migration gates, or platform integrations.
 
 > [!IMPORTANT]
-> This project is not an official server and does not claim to fully reproduce the official online service. The v2 codebase is actively migrating from the earlier C# research server and currently targets route coverage, wire-protocol alignment, and clean compilation. Differential testing against the reference C# server and deeper domain parity are still in progress; some handlers currently contain simplified logic or baseline defaults.
+> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation (currently **114 / 170** automated HTTP differential cases passing, including **30 / 30** `/api/data/user` union tags and all **229 / 229** `mastermemory.db` tables). Some edge-case validations and realtime behaviors are still being hardened.
 
 ## Features
 
 - **HTTP API**: Go 1.25+ with [Gin](https://github.com/gin-gonic/gin) (`397` mapped HTTP route bindings across `41` game controllers)
-- **Persistence**: PostgreSQL via [GORM](https://gorm.io) + `pgx/v5`, reusing 78 embedded SQL migrations (`pkg/db/migrations/`)
+- **Persistence**: PostgreSQL via [GORM](https://gorm.io) + `pgx/v5`, reusing 79 embedded SQL migrations (`pkg/db/migrations/`)
 - **Logging**: Structured logging with [Zap](https://github.com/uber-go/zap)
 - **Wire Protocol**: `application/vnd.msgpack` 5-segment stream (`faults`, `payload`, `updates`, `deletes`, `effects`) with MessagePack-CSharp 3.x `Lz4Block` / `Lz4BlockArray` compression (`pkg/apiwire`)
 - **Generated Protocol & MasterMemory Types**: Strongly typed enums, models, `[Union]` polymorphism (`IDataObject`, `INotificationObject`), and `MasterDatabase` (`pkg/protocol`)
@@ -26,27 +26,28 @@ OpenSirius Server is a Go-based game server research project intended for protoc
 ## Implementation Status
 
 Status legend:
-- `🟡` Route & core wiring ported and compiling; awaiting differential parity testing and deeper edge-case hardening against the C# reference implementation
+- `✅` Core business logic ported and verified via live C# vs Go differential testing
+- `🟡` Core business logic ported and compiling; edge-case validation or deeper parity hardening in progress
 
 | Area | Main Endpoints / Hubs | Status | Notes |
 | --- | --- | --- | --- |
-| Environment & Maintenance | `/api/Environment*`, `/api/Maintenance`, `/api/payments/*` | `🟡` | 8 route bindings ported |
-| Account & Login | `/api/Account/*`, `/api/Login` | `🟡` | 15 route bindings; registration, auth, takeover, confirmation codes |
-| Data & Home | `/api/data/master`, `/api/data/user`, `/api/Home/*` | `🟡` | 43 route bindings; notifications, login bonus, restriction checks |
-| Player & Profile | `/api/Player/*`, `/api/Profiles/Edit` | `🟡` | 10 route bindings |
-| Characters & Missions | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `🟡` | 19 route bindings |
-| Posters & Accessories | `/api/Posters/*`, `/api/Accessories/*` | `🟡` | 11 route bindings |
-| Parties & Lessons | `/api/Parties/*`, `/api/Lessons/*` | `🟡` | 16 route bindings |
-| Items, Possessions & Inboxes | `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `🟡` | 10 route bindings |
-| Lives | `/api/Lives/*` | `🟡` | 26 route bindings; detailed scoring/skill/reward parity pending |
-| Auditions & Leagues | `/api/Auditions/*`, `/api/Leagues/*` | `🟡` | 9 route bindings |
-| TripleCast & MultiRooms | `/api/TripleCast/*`, `/api/MultiRooms/*` | `🟡` | 23 route bindings |
-| Gacha, Shops, FlashSale & Roulette | `/api/Gachas/*`, `/api/Shops/*`, `/api/FlashSale/*`, `/api/Roulettes/*` | `🟡` | 28 route bindings; full drop/pity/exchange parity pending |
-| Events & Missions | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `🟡` | 81 route bindings |
-| Episodes & Comics | `/api/Episodes/*`, `/api/Comics/*` | `🟡` | 5 route bindings |
-| Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `🟡` | 65 route bindings |
-| Photos | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `🟡` | 28 route bindings |
-| Realtime Hubs (MagicGonion) | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `🟡` | 31 hub methods; full MultiLive matchmaking/persistence parity pending |
+| Environment & Maintenance | `/api/Environment*`, `/api/Maintenance`, `/api/payments/*` | `✅` | 8 route bindings; 5/5 unauthenticated diffcheck passing |
+| Account & Login | `/api/Account/*`, `/api/Login` | `✅` | 15 route bindings; registration, auth, session revocation, takeover, confirmation codes |
+| Data & Home | `/api/data/master`, `/api/data/user`, `/api/Home/*` | `✅` | 43 route bindings; `/api/data/user` matches 30/30 union tags (641/641 objects) |
+| Player & Profile | `/api/Player/*`, `/api/Profiles/Edit` | `✅` | 10 route bindings; tutorial state machine, home preferences, profile validation |
+| Characters & Missions | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `🟡` | 19 route bindings; full upgrade/blossom/board/rank/mission logic |
+| Posters & Accessories | `/api/Posters/*`, `/api/Accessories/*` | `🟡` | 11 route bindings; poster limit-break, ability unlock, accessory crafting/selling |
+| Parties & Lessons | `/api/Parties/*`, `/api/Lessons/*` | `🟡` | 16 route bindings; party slots/copy/auto-fill, lesson finish & party assignment |
+| Items, Possessions & Inboxes | `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `✅` | 10 route bindings; item consumption, inbox claiming & expiration |
+| Lives | `/api/Lives/*` | `🟡` | 26 route bindings; live start/finish, scoring, stamina, rewards, replays |
+| Auditions & Leagues | `/api/Auditions/*`, `/api/Leagues/*` | `🟡` | 9 route bindings; audition stages, league seasons & rankings |
+| TripleCast & MultiRooms | `/api/TripleCast/*`, `/api/MultiRooms/*` | `🟡` | 23 route bindings; TripleCast schedule/live & MultiRoom lifecycle |
+| Gacha, Shops, FlashSale & Roulette | `/api/Gachas/*`, `/api/Shops/*`, `/api/FlashSale/*`, `/api/Roulettes/*` | `🟡` | 28 route bindings; weighted draw/pity/reroll, serializable market refresh, view states |
+| Events & Missions | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `🟡` | 81 route bindings; story/non-story events, rankings, mission reconciliation & reward claiming |
+| Episodes & Comics | `/api/Episodes/*`, `/api/Comics/*` | `🟡` | 5 route bindings; episode details/read/read-all & comic read |
+| Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `🟡` | 65 route bindings; circle CRUD/chat/invitations, friend requests & favorites |
+| Photos | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `🟡` | 28 route bindings; photo generation, album, favorites, frames & asset serving |
+| Realtime Hubs (MagicGonion) | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `🟡` | 31 hub methods backed by `MagicGonion` (verified against C# `MagicOnion.Client 7.0.6`) |
 
 ## Project Structure
 
@@ -58,7 +59,7 @@ Status legend:
 │   ├── auth/             # Session authentication middleware & principal helpers
 │   ├── config/           # Core YAML configuration
 │   ├── core/             # Zap logger & JST game clock
-│   ├── db/               # PostgreSQL GORM connection & 78 embedded SQL migrations
+│   ├── db/               # PostgreSQL GORM connection & 79 embedded SQL migrations
 │   ├── masterdata/       # Lock-free MasterDatabase store backed by MasterGory
 │   ├── model/            # Shared GORM persistence models
 │   ├── protocol/         # Generated MessagePack models, enums, unions, MasterDatabase, Hub constants

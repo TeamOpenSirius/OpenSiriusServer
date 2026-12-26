@@ -42,8 +42,9 @@ const (
 
 // InsufficientStaminaError carries stamina deficit metadata for fault responses.
 type InsufficientStaminaError struct {
-	Required int32
-	Current  int32
+	Required    int32
+	Current     int32
+	UpdatedUser *protocol.User
 }
 
 func (e *InsufficientStaminaError) Error() string {
@@ -146,7 +147,105 @@ func (s *LiveService) StartLive(
 	staminaRatio int32,
 	payload any,
 ) (*protocol.LiveUnit, *model.UserProfile, error) {
-	return s.startLiveSession(ctx, userID, liveMasterID, partyID, mode, useStamina, staminaRatio, payload)
+	if err := s.validateLiveStartRequest(ctx, userID, liveMasterID, partyID, mode, payload); err != nil {
+		return nil, nil, err
+	}
+	unit, profile, err := s.startLiveSession(ctx, userID, liveMasterID, partyID, mode, useStamina, staminaRatio, payload)
+	if err != nil {
+		var staminaErr *InsufficientStaminaError
+		if errors.As(err, &staminaErr) {
+			u := s.LiveStartUser(ctx, userID)
+			if u != nil {
+				u.CurrentStamina = staminaErr.Current
+			}
+			staminaErr.UpdatedUser = u
+		}
+		return nil, nil, err
+	}
+	return unit, profile, nil
+}
+
+func (s *LiveService) validateLiveStartRequest(ctx context.Context, userID, liveMasterID, partyID int64, mode int32, payload any) error {
+	if userID <= 0 || s.c == nil || s.c.DB == nil {
+		return ErrLiveInvalidArgument
+	}
+	if mode != LiveModeNormal && mode != LiveModeBonus && mode != LiveModeConcert {
+		return nil
+	}
+	liveSettingID := int64(0)
+	switch p := payload.(type) {
+	case *protocol.StartLivePayload:
+		if p != nil {
+			liveSettingID = p.LiveSettingMasterId
+		}
+	case protocol.StartLivePayload:
+		liveSettingID = p.LiveSettingMasterId
+	}
+	if partyID <= 0 || liveMasterID <= 0 || liveSettingID <= 0 {
+		return ErrLiveInvalidArgument
+	}
+	md := s.masterDB()
+	live := findLiveMaster(md, liveMasterID)
+	if live == nil || live.MusicMasterId <= 0 || findMusicMaster(md, live.MusicMasterId) == nil {
+		return ErrLiveInvalidArgument
+	}
+	if live.Difficulty <= protocol.MusicDifficulties_None || md == nil || md.LiveSettingMaster == nil {
+		return ErrLiveInvalidArgument
+	}
+	if _, ok := md.LiveSettingMaster.Find(liveSettingID); !ok {
+		return ErrLiveInvalidArgument
+	}
+	accountID, err := s.resolveAccountID(ctx, s.c.DB, userID)
+	if err != nil {
+		return err
+	}
+	var partyRows []struct {
+		ID int64 `gorm:"column:id"`
+	}
+	if err := s.c.DB.WithContext(ctx).Raw(
+		`SELECT id FROM parties WHERE user_id = ? AND protocol_object_id = ? LIMIT 1`,
+		accountID, partyID,
+	).Scan(&partyRows).Error; err != nil || len(partyRows) == 0 {
+		return ErrLiveInvalidArgument
+	}
+	var slotCount, distinctPos int64
+	if err := s.c.DB.WithContext(ctx).Raw(
+		`SELECT COUNT(*), COUNT(DISTINCT position) FROM party_slots WHERE party_id = ?`,
+		partyRows[0].ID,
+	).Row().Scan(&slotCount, &distinctPos); err != nil {
+		return err
+	}
+	if slotCount != 5 || distinctPos != 5 {
+		return ErrLiveInvalidArgument
+	}
+	var emptySlots int64
+	if err := s.c.DB.WithContext(ctx).Raw(
+		`SELECT COUNT(*) FROM party_slots ps
+		 JOIN character_instances ci ON ci.id = ps.character_instance_id
+		 WHERE ps.party_id = ? AND (ci.user_id <> ? OR ci.character_master_id <= 0 OR COALESCE(ci.character_base_master_id, 0) <= 0)`,
+		partyRows[0].ID, accountID,
+	).Row().Scan(&emptySlots); err != nil {
+		return err
+	}
+	if emptySlots > 0 {
+		return ErrLiveInvalidArgument
+	}
+	return nil
+}
+
+// LiveStartUser builds the protocol User projection for the caller's current state.
+func (s *LiveService) LiveStartUser(ctx context.Context, userID int64) *protocol.User {
+	accountID, err := s.resolveAccountID(ctx, s.c.DB, userID)
+	if err != nil {
+		return nil
+	}
+	var prof model.UserProfile
+	if err := s.c.DB.WithContext(ctx).Where("user_id = ?", accountID).First(&prof).Error; err != nil {
+		return nil
+	}
+	var wallets []model.AssetWallet
+	_ = s.c.DB.WithContext(ctx).Where("user_id = ?", accountID).Find(&wallets).Error
+	return ToProtocolUser(&prof, wallets)
 }
 
 // StartTripleCastLive creates a triple-cast live session with three ordered party LiveUnits.

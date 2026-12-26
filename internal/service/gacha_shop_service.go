@@ -1039,7 +1039,17 @@ func (c *Container) GetOrRefreshMarket(
 
 	var result *protocol.MarketResult
 	var updates []protocol.IDataObjectUnion
-	err := c.WithTx(ctx, func(tx *gorm.DB) error {
+	err := c.withSerializableTx(ctx, func(tx *gorm.DB) error {
+		var accountID int64
+		if err := tx.WithContext(ctx).
+			Raw(`SELECT id FROM auth_accounts WHERE id = ?`, userID).
+			Scan(&accountID).Error; err != nil {
+			return err
+		}
+		if accountID == 0 {
+			return fmt.Errorf("market account does not exist account_id=%d", userID)
+		}
+
 		var state userMarketStateRecord
 		stateErr := tx.WithContext(ctx).
 			Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -1332,38 +1342,81 @@ func (c *Container) PurchaseShopItemPayload(ctx context.Context, userID int64, p
 }
 
 // UpdateShopLastViewedAt records the user's last viewed timestamp for a shop category.
-func (c *Container) UpdateShopLastViewedAt(ctx context.Context, userID int64, payload protocol.UpdateLastViewedAtPayload) error {
+func (c *Container) UpdateShopLastViewedAt(ctx context.Context, userID int64, payload protocol.UpdateLastViewedAtPayload) ([]protocol.IDataObjectUnion, error) {
 	category := payload.ViewedShopCategoryTypes
 	if category < protocol.ViewedShopCategoryTypes_ExchangeShop ||
 		category > protocol.ViewedShopCategoryTypes_Market {
-		return &ShopRejectedError{Reason: "invalid_category", StatusCode: 400}
+		return nil, &ShopRejectedError{Reason: "invalid_category", StatusCode: 400}
 	}
 	if category == protocol.ViewedShopCategoryTypes_ExchangeShop {
 		if payload.ExchangeShopMasterId == nil || *payload.ExchangeShopMasterId <= 0 {
-			return &ShopRejectedError{Reason: "invalid_exchange_shop_master_id", StatusCode: 400}
+			return nil, &ShopRejectedError{Reason: "invalid_exchange_shop_master_id", StatusCode: 400}
 		}
 		md := c.MasterData.Current()
 		if md == nil || md.ExchangeShopMaster == nil {
-			return &ShopRejectedError{Reason: "exchange_shop_not_found", StatusCode: 400}
+			return nil, &ShopRejectedError{Reason: "exchange_shop_not_found", StatusCode: 400}
 		}
 		if _, ok := md.ExchangeShopMaster.Find(*payload.ExchangeShopMasterId); !ok {
-			return &ShopRejectedError{Reason: "exchange_shop_not_found", StatusCode: 400}
+			return nil, &ShopRejectedError{Reason: "exchange_shop_not_found", StatusCode: 400}
 		}
 	} else if payload.ExchangeShopMasterId != nil {
-		return &ShopRejectedError{Reason: "unexpected_exchange_shop_master_id", StatusCode: 400}
+		return nil, &ShopRejectedError{Reason: "unexpected_exchange_shop_master_id", StatusCode: 400}
 	}
 
-	nowMs := c.gachaShopNowUTC().UnixMilli()
-	key := fmt.Sprintf("%d", payload.ViewedShopCategoryTypes)
+	now := c.gachaShopNowUTC()
+	nowMs := now.UnixMilli()
+	shopType := int32(category)
+	var shopMasterID int64
 	if payload.ExchangeShopMasterId != nil {
-		key = fmt.Sprintf("%d:%d", payload.ViewedShopCategoryTypes, *payload.ExchangeShopMasterId)
+		shopMasterID = *payload.ExchangeShopMasterId
 	}
-	raw, _ := json.Marshal(map[string]any{
-		"category":    payload.ViewedShopCategoryTypes,
-		"exchange_id": payload.ExchangeShopMasterId,
-		"viewed_at":   nowMs,
+	err := c.withSerializableTx(ctx, func(tx *gorm.DB) error {
+		var accountID int64
+		if err := tx.WithContext(ctx).
+			Raw(`SELECT id FROM auth_accounts WHERE id = ?`, userID).
+			Scan(&accountID).Error; err != nil {
+			return err
+		}
+		if accountID == 0 {
+			return &ShopRejectedError{Reason: "account_not_found", StatusCode: 400}
+		}
+		return tx.WithContext(ctx).Exec(`
+			INSERT INTO shop_view_states (
+				user_id, shop_type, shop_master_id,
+				first_viewed_at, last_viewed_at, protocol_object_id
+			) VALUES (?, ?, ?, ?, ?, 0)
+			ON CONFLICT (user_id, shop_type, shop_master_id) DO UPDATE SET
+				last_viewed_at = EXCLUDED.last_viewed_at
+		`, userID, shopType, shopMasterID, nowMs, nowMs).Error
 	})
-	return c.upsertProtocolObject(ctx, c.DB, userID, "shop_last_viewed", key, 0, string(raw), nowMs)
+	if err != nil {
+		return nil, err
+	}
+	var exchangeShopID *int64
+	if category == protocol.ViewedShopCategoryTypes_ExchangeShop {
+		value := shopMasterID
+		exchangeShopID = &value
+	}
+	jst := now.In(core.JST)
+	lastViewedAt := time.Date(
+		jst.Year(),
+		jst.Month(),
+		jst.Day(),
+		jst.Hour(),
+		jst.Minute(),
+		jst.Second(),
+		jst.Nanosecond(),
+		time.UTC,
+	)
+	return []protocol.IDataObjectUnion{{
+		Key: 65,
+		Value: &protocol.ViewedShop{
+			Id:                   int64(category)*1_000_000_000 + shopMasterID,
+			ExchangeShopMasterId: exchangeShopID,
+			LastViewedAt:         lastViewedAt,
+			ViewedShopCategory:   category,
+		},
+	}}, nil
 }
 
 // MarkFlashSaleStagesRead persists completed/read flash sale stage state.
@@ -2058,28 +2111,16 @@ func gachaFixedEmissionFlags(
 	if gachaIsHighestRarityFixed(master) || gachaIsStepFiveMaster(md, master.Id) {
 		return normal & protocol.GachaEmissionFlags_Rare4
 	}
-	if gachaIsMinimumRare3Single(master) || includesRare2 && hasFixedDetail {
+	if includesRare2 && hasFixedDetail {
 		return normal & (protocol.GachaEmissionFlags_Rare3 | protocol.GachaEmissionFlags_Rare4)
 	}
 	return normal
 }
 
 func gachaIsHighestRarityFixed(master *protocol.GachaMaster) bool {
-	if master.GachaType == protocol.GachaTypes_Rare4Fixed ||
+	return master.GachaType == protocol.GachaTypes_Rare4Fixed ||
 		master.GachaType == protocol.GachaTypes_NotPossessedRare4Fixed ||
-		master.GachaType == protocol.GachaTypes_ReRoll {
-		return true
-	}
-	return master.GachaType == protocol.GachaTypes_SpecialTicket &&
-		strings.Contains(master.Name, "確定") &&
-		(strings.Contains(master.Name, "★4") || strings.Contains(master.Name, "SSR"))
-}
-
-func gachaIsMinimumRare3Single(master *protocol.GachaMaster) bool {
-	return master.GachaType == protocol.GachaTypes_SpecialTicket &&
-		strings.Contains(master.Name, "確定") &&
-		(strings.Contains(master.Name, "★3") ||
-			strings.Contains(master.Name, "SR") && !strings.Contains(master.Name, "SSR"))
+		master.GachaType == protocol.GachaTypes_ReRoll
 }
 
 func gachaIsHighestRarityRateDoubled(master *protocol.GachaMaster) bool {
@@ -2088,7 +2129,7 @@ func gachaIsHighestRarityRateDoubled(master *protocol.GachaMaster) bool {
 }
 
 func gachaForcesSingleGuarantee(master *protocol.GachaMaster) bool {
-	return gachaIsHighestRarityFixed(master) || gachaIsMinimumRare3Single(master)
+	return gachaIsHighestRarityFixed(master)
 }
 
 func gachaIsStepFiveMaster(md *protocol.MasterDatabase, gachaMasterID int64) bool {

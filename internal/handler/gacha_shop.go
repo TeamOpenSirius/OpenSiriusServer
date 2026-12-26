@@ -1,7 +1,10 @@
 package handler
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -64,10 +67,8 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		ctVal, parseErr := strconv.Atoi(c.Query("cardType"))
-		cardType := protocol.GachaCardTypes(ctVal)
-		if parseErr != nil ||
-			(cardType != protocol.GachaCardTypes_Character && cardType != protocol.GachaCardTypes_Poster) {
+		rawCardType, hasCardType := c.GetQuery("cardType")
+		if !hasCardType || rawCardType == "" {
 			writeGachaShopResult(
 				c,
 				http.StatusBadRequest,
@@ -78,6 +79,16 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 				true,
 				false,
 			)
+			return
+		}
+		ctVal, parseErr := strconv.Atoi(rawCardType)
+		if parseErr != nil {
+			writeGachaValidationProblem(c, "cardType", rawCardType, "not valid")
+			return
+		}
+		cardType := protocol.GachaCardTypes(ctVal)
+		if cardType != protocol.GachaCardTypes_Character && cardType != protocol.GachaCardTypes_Poster {
+			writeGachaValidationProblem(c, "cardType", rawCardType, "invalid")
 			return
 		}
 		res, err := svc.GetGachaHistories(c.Request.Context(), p.AccountID, cardType)
@@ -339,7 +350,8 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 			writeBooleanFailure(c, http.StatusBadRequest)
 			return
 		}
-		if err := svc.UpdateShopLastViewedAt(c.Request.Context(), p.AccountID, payload); err != nil {
+		updates, err := svc.UpdateShopLastViewedAt(c.Request.Context(), p.AccountID, payload)
+		if err != nil {
 			statusCode := http.StatusInternalServerError
 			var rejected *service.ShopRejectedError
 			if errors.As(err, &rejected) {
@@ -348,7 +360,7 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 			writeBooleanFailure(c, statusCode)
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, updates, []any{}, []any{})
 	})
 
 	s.POST("/Purchase", func(c *gin.Context) {
@@ -452,4 +464,42 @@ func writeBooleanFailure(c *gin.Context, statusCode int) {
 		false,
 		false,
 	)
+}
+
+type gachaValidationProblem struct {
+	Type    string              `json:"type"`
+	Title   string              `json:"title"`
+	Status  int                 `json:"status"`
+	Errors  map[string][]string `json:"errors"`
+	TraceID string              `json:"traceId"`
+}
+
+func writeGachaValidationProblem(c *gin.Context, field, attemptedValue, reason string) {
+	traceID := newW3CTraceID()
+	body, err := json.Marshal(gachaValidationProblem{
+		Type:   "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+		Title:  "One or more validation errors occurred.",
+		Status: http.StatusBadRequest,
+		Errors: map[string][]string{
+			field: {fmt.Sprintf("The value '%s' is %s.", attemptedValue, reason)},
+		},
+		TraceID: traceID,
+	})
+	if err != nil {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	c.Data(http.StatusBadRequest, "application/problem+json; charset=utf-8", body)
+}
+
+func newW3CTraceID() string {
+	var traceID [16]byte
+	var spanID [8]byte
+	if _, err := rand.Read(traceID[:]); err != nil {
+		return "00-00000000000000000000000000000000-0000000000000000-00"
+	}
+	if _, err := rand.Read(spanID[:]); err != nil {
+		return "00-00000000000000000000000000000000-0000000000000000-00"
+	}
+	return fmt.Sprintf("00-%x-%x-00", traceID[:], spanID[:])
 }

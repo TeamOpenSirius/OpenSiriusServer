@@ -157,8 +157,179 @@ func (s *UserDataService) reconcileUserDataSnapshotState(ctx context.Context, ac
 		if err := ensureWeeklyMissionProgress(ctx, tx, accountID, md, now); err != nil {
 			return err
 		}
-		return ensureDailyFreeJewelShopStates(ctx, tx, accountID, md, now)
+		if err := ensureDailyFreeJewelShopStates(ctx, tx, accountID, md, now); err != nil {
+			return err
+		}
+		return s.reconcileSnapshotMissionProgress(ctx, tx, accountID, md, now)
 	})
+}
+
+func (s *UserDataService) reconcileSnapshotMissionProgress(
+	ctx context.Context,
+	tx *gorm.DB,
+	accountID int64,
+	md *protocol.MasterDatabase,
+	now time.Time,
+) error {
+	progress := make(map[int64]int64, 64)
+	for _, missionID := range []int64{
+		110, 120, 130, 140, 150, 160,
+		210, 220, 230, 240, 250, 260,
+		310, 320, 330, 340, 350, 360,
+		410, 420, 430, 440, 450, 460,
+		1000, 1100, 1200, 1300, 1600, 1800, 1900,
+		2000, 2100, 2200, 2300, 2900, 3200, 4500,
+	} {
+		progress[missionID] = 0
+	}
+
+	var profileRank int64
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT COALESCE(player_rank, 0) FROM user_profiles WHERE user_id = ?`,
+		accountID,
+	).Scan(&profileRank).Error; err != nil {
+		return err
+	}
+	progress[1000] = profileRank
+	progress[1100] = profileRank
+
+	var totals struct {
+		CharacterLevels int64 `gorm:"column:character_levels"`
+		PosterLevels    int64 `gorm:"column:poster_levels"`
+		ClearCount      int64 `gorm:"column:clear_count"`
+		StaminaCost     int64 `gorm:"column:stamina_cost"`
+		LoginCount      int64 `gorm:"column:login_count"`
+		CircleMembers   int64 `gorm:"column:circle_members"`
+	}
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT
+			COALESCE((SELECT SUM(level) FROM character_instances WHERE user_id = ?), 0) AS character_levels,
+			COALESCE((SELECT SUM(level) FROM poster_instances WHERE user_id = ?), 0) AS poster_levels,
+			COALESCE((SELECT SUM(clear_count) FROM live_stage_states WHERE user_id = ?), 0) AS clear_count,
+			COALESCE((SELECT SUM(stamina_cost) FROM live_sessions WHERE user_id = ? AND completed_at IS NOT NULL), 0) AS stamina_cost,
+			COALESCE((SELECT login_count FROM user_login_states WHERE user_id = ?), 0) AS login_count,
+			(SELECT COUNT(*) FROM circle_members WHERE user_id = ? AND is_active = true) AS circle_members`,
+		accountID, accountID, accountID, accountID, accountID, accountID,
+	).Scan(&totals).Error; err != nil {
+		return err
+	}
+	progress[1200] = totals.CharacterLevels
+	progress[1300] = totals.PosterLevels
+	progress[1600] = totals.ClearCount
+	progress[1800] = totals.ClearCount
+	progress[1900] = totals.LoginCount
+	progress[3200] = totals.StaminaCost
+	if totals.CircleMembers > 0 {
+		progress[3000] = 1
+	}
+
+	friendCount, err := s.c.acceptedFriendCount(ctx, tx, accountID)
+	if err != nil {
+		return err
+	}
+	progress[4500] = int64(friendCount)
+
+	var liveLamps struct {
+		StellaFullCombo   int64 `gorm:"column:stella_full_combo"`
+		StellaAllPerfect  int64 `gorm:"column:stella_all_perfect"`
+		OlivierFullCombo  int64 `gorm:"column:olivier_full_combo"`
+		OlivierAllPerfect int64 `gorm:"column:olivier_all_perfect"`
+	}
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT
+			COUNT(*) FILTER (WHERE difficulty = ? AND full_combo) AS stella_full_combo,
+			COUNT(*) FILTER (WHERE difficulty = ? AND all_perfect) AS stella_all_perfect,
+			COUNT(*) FILTER (WHERE difficulty = ? AND full_combo) AS olivier_full_combo,
+			COUNT(*) FILTER (WHERE difficulty = ? AND all_perfect) AS olivier_all_perfect
+		 FROM live_stage_states WHERE user_id = ?`,
+		protocol.MusicDifficulties_Stella,
+		protocol.MusicDifficulties_Stella,
+		protocol.MusicDifficulties_Olivier,
+		protocol.MusicDifficulties_Olivier,
+		accountID,
+	).Scan(&liveLamps).Error; err != nil {
+		return err
+	}
+	progress[2000] = liveLamps.StellaFullCombo
+	progress[2100] = liveLamps.OlivierFullCombo
+	progress[2200] = liveLamps.StellaAllPerfect
+	progress[2300] = liveLamps.OlivierAllPerfect
+
+	var completedEpisodeIDs []int64
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT DISTINCT episode_master_id
+		 FROM story_episode_states WHERE user_id = ? AND status >= 2`,
+		accountID,
+	).Scan(&completedEpisodeIDs).Error; err != nil {
+		return err
+	}
+	spotEpisodeIDs := make(map[int64]bool)
+	if md.SpotConversationMaster != nil {
+		for _, master := range md.SpotConversationMaster.All() {
+			if master.EpisodeMasterId > 0 {
+				spotEpisodeIDs[master.EpisodeMasterId] = true
+			}
+		}
+	}
+	for _, episodeID := range completedEpisodeIDs {
+		if spotEpisodeIDs[episodeID] {
+			progress[2900]++
+		}
+	}
+
+	emService := NewEventsMissionsService(s.c)
+	missionIDs := make([]int64, 0, len(progress))
+	for missionID := range progress {
+		missionIDs = append(missionIDs, missionID)
+	}
+	sort.Slice(missionIDs, func(i, j int) bool { return missionIDs[i] < missionIDs[j] })
+	nowMs := now.UnixMilli()
+	for _, missionID := range missionIDs {
+		if err := emService.emUpsertMissionProgress(
+			ctx, tx, accountID, missionID, progress[missionID], true, false, nowMs,
+		); err != nil {
+			return err
+		}
+	}
+
+	upsert := func(
+		ctx context.Context,
+		db *gorm.DB,
+		userID, missionID, value int64,
+		setAtLeast, replaceValue bool,
+	) error {
+		return emService.emUpsertMissionProgress(
+			ctx, db, userID, missionID, value, setAtLeast, replaceValue, nowMs,
+		)
+	}
+	if err := emService.emReconcileBeginnerMissions(ctx, tx, accountID, md, nowMs, upsert); err != nil {
+		return err
+	}
+
+	dailyCompleted, err := emService.emActiveDailyCompletedCount(
+		ctx, tx, accountID, md, emDailyPeriodKey(now), now,
+	)
+	if err != nil {
+		return err
+	}
+	if err := emService.emUpsertMissionProgress(
+		ctx, tx, accountID, 100300, dailyCompleted, true, false, nowMs,
+	); err != nil {
+		return err
+	}
+
+	purchased, err := emService.emDailyFreePackPurchased(ctx, tx, accountID, emDailyPeriodKey(now))
+	if err != nil {
+		return err
+	}
+	if purchased {
+		if err := emService.emUpsertMissionProgress(
+			ctx, tx, accountID, 100400, 1, true, false, nowMs,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ensureWeeklyMissionProgress(
@@ -1093,8 +1264,11 @@ func (s *UserDataService) appendCharacterMissions(
 	var stagesByMission map[int64][]*protocol.CharacterMissionStageMaster
 	keyLevels := make(map[int64]int32)
 	for _, character := range characters {
-		if character.CharacterBaseMasterID > 0 &&
-			character.KeyMissionLevel > keyLevels[character.CharacterBaseMasterID] {
+		if character.CharacterBaseMasterID <= 0 {
+			continue
+		}
+		keyLevel, ok := keyLevels[character.CharacterBaseMasterID]
+		if !ok || character.KeyMissionLevel > keyLevel {
 			keyLevels[character.CharacterBaseMasterID] = character.KeyMissionLevel
 		}
 	}
@@ -1881,24 +2055,32 @@ func (s *UserDataService) appendProgressUserData(ctx context.Context, accountID,
 		}))
 	}
 
-	var timeLimited []struct {
-		ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
-		ControlMasterID  int64 `gorm:"column:control_master_id"`
-		ExpiredAt        int64 `gorm:"column:expired_at"`
-	}
-	if err := s.c.DB.WithContext(ctx).Raw(
-		`SELECT protocol_object_id, control_master_id, expired_at
-		 FROM user_time_limited_controls WHERE user_id = ? ORDER BY protocol_object_id`,
-		accountID,
-	).Scan(&timeLimited).Error; err != nil {
+	var officialImportCount int64
+	if err := s.c.DB.WithContext(ctx).Table("official_user_imports").
+		Where("account_id = ?", accountID).
+		Count(&officialImportCount).Error; err != nil {
 		return err
 	}
-	for _, control := range timeLimited {
-		*objects = append(*objects, dataObjectUnion(150, &protocol.TimeLimitedControl{
-			Id:                         control.ProtocolObjectID,
-			TimeLimitedControlMasterId: control.ControlMasterID,
-			ExpiredAt:                  unixMilliTime(control.ExpiredAt),
-		}))
+	if officialImportCount > 0 {
+		var timeLimited []struct {
+			ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
+			ControlMasterID  int64 `gorm:"column:control_master_id"`
+			ExpiredAt        int64 `gorm:"column:expired_at"`
+		}
+		if err := s.c.DB.WithContext(ctx).Raw(
+			`SELECT protocol_object_id, control_master_id, expired_at
+			 FROM user_time_limited_controls WHERE user_id = ? ORDER BY protocol_object_id`,
+			accountID,
+		).Scan(&timeLimited).Error; err != nil {
+			return err
+		}
+		for _, control := range timeLimited {
+			*objects = append(*objects, dataObjectUnion(150, &protocol.TimeLimitedControl{
+				Id:                         control.ProtocolObjectID,
+				TimeLimitedControlMasterId: control.ControlMasterID,
+				ExpiredAt:                  unixMilliTime(control.ExpiredAt),
+			}))
+		}
 	}
 
 	var viewedShops []struct {

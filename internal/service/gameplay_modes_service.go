@@ -3351,24 +3351,16 @@ func gameplayTripleCastScheduleFromMaster(
 		phase = gameplayTripleCastCounting
 		selection = "counting"
 	}
-	var seasonID *int64
-	if value.TripleCastSeasonMasterId > 0 {
-		copyValue := value.TripleCastSeasonMasterId
-		seasonID = &copyValue
-	}
-	var classGroupID *int64
-	if value.LeagueClassGroupMasterId > 0 {
-		copyValue := value.LeagueClassGroupMasterId
-		classGroupID = &copyValue
-	}
+	seasonID := value.TripleCastSeasonMasterId
+	classGroupID := value.LeagueClassGroupMasterId
 	return &gameplayTripleCastSchedule{
 		MasterID:                 value.Id,
-		SeasonMasterID:           seasonID,
+		SeasonMasterID:           &seasonID,
 		DisplayStartAt:           displayStart,
 		CountingStartAt:          countingStart,
 		DisplayEndAt:             displayEnd,
 		MusicMasterID:            value.MusicMasterId,
-		LeagueClassGroupMasterID: classGroupID,
+		LeagueClassGroupMasterID: &classGroupID,
 		Phase:                    phase,
 		Selection:                selection,
 	}

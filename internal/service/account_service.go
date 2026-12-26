@@ -271,6 +271,62 @@ func (s *AccountService) GetCurrentUser(ctx context.Context, accountID int64) (*
 	return ToProtocolUser(&profile, wallets), nil
 }
 
+// IsAllowedTutorialStatus reports whether status matches a TutorialStatus value accepted by the server.
+func (s *AccountService) IsAllowedTutorialStatus(status protocol.TutorialStatus) bool {
+	switch status {
+	case protocol.TutorialStatus_Start,
+		protocol.TutorialStatus_TutorialDownLoad,
+		protocol.TutorialStatus_MainScenario,
+		protocol.TutorialStatus_TheaterMovie,
+		protocol.TutorialStatus_Home,
+		protocol.TutorialStatus_InGame,
+		protocol.TutorialStatus_MiniTalk,
+		protocol.TutorialStatus_Finish:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateHomeDisplayPreference mirrors HomeDisplayPreferenceService input validation.
+func (s *AccountService) ValidateHomeDisplayPreference(p protocol.UpdateHomeDisplayPreferencePayload) bool {
+	if p.HomeCharacterDisplayType != protocol.HomeCharacterDisplayTypes_CharacterModel &&
+		p.HomeCharacterDisplayType != protocol.HomeCharacterDisplayTypes_Illust {
+		return false
+	}
+	positive := func(v *int64) bool {
+		return v == nil || *v > 0
+	}
+	if !positive(p.HomeCharacterBaseMasterId) ||
+		!positive(p.MemberCharacterBaseMasterId) ||
+		!positive(p.StoryCharacterBaseMasterId) ||
+		!positive(p.ShopCharacterBaseMasterId) ||
+		!positive(p.LoginBonusCharacterBaseMasterId) ||
+		!positive(p.HomeCostumeMasterId) ||
+		!positive(p.MemberCostumeMasterId) ||
+		!positive(p.StoryCostumeMasterId) ||
+		!positive(p.ShopCostumeMasterId) ||
+		!positive(p.LoginBonusSpineCostumeMasterId) {
+		return false
+	}
+	if p.IllustCharacterMasterId < 0 ||
+		(p.HomeCharacterDisplayType == protocol.HomeCharacterDisplayTypes_Illust && p.IllustCharacterMasterId <= 0) {
+		return false
+	}
+	return true
+}
+
+// ValidateEditProfile mirrors ProfileEditService input validation before character ownership checks.
+func (s *AccountService) ValidateEditProfile(p protocol.EditUserProfilePayload) bool {
+	if strings.TrimSpace(p.Name) == "" {
+		return false
+	}
+	if p.MainUCharacterId <= 0 && p.MainCharacterMasterId <= 0 {
+		return false
+	}
+	return p.HomeSkinMasterId >= 0
+}
+
 // UpdateBirthDate persists the user's birth date and returns the updated UserPreference.
 func (s *AccountService) UpdateBirthDate(ctx context.Context, accountID int64, birthDate time.Time) (*protocol.UserPreference, error) {
 	if birthDate.IsZero() || birthDate.Year() < 1900 || birthDate.After(s.c.Clock.NowUTC()) {

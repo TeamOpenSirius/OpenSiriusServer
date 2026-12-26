@@ -883,8 +883,10 @@ func (s *EventsMissionsService) ReceiveMissionRewards(ctx context.Context, userI
 			claims = append(claims, claimedMission{row: r, next: next})
 		}
 
-		if err := s.grantRewards(ctx, tx, userID, grants, acc); err != nil {
-			return err
+		if len(grants) > 0 {
+			if err := s.grantRewards(ctx, tx, userID, grants, acc); err != nil {
+				return err
+			}
 		}
 		s.currencyUpdates(ctx, tx, userID, acc)
 		res.Updates = append(res.Updates, acc.updates...)
@@ -920,11 +922,16 @@ func (s *EventsMissionsService) emCollectTouchedMissions(ctx context.Context, tx
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	var rows []emMissionRow
+	parts := make([]string, len(ids))
+	for i, id := range ids {
+		parts[i] = strconv.FormatInt(id, 10)
+	}
+	pgArray := "{" + strings.Join(parts, ",") + "}"
 	if err := tx.WithContext(ctx).Raw(
 		`SELECT user_id, mission_master_id, period_key, progress, target, status,
 		        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
-		 FROM mission_progress WHERE user_id = ? AND mission_master_id IN ?`,
-		userID, ids,
+		 FROM mission_progress WHERE user_id = ? AND mission_master_id = ANY(?::bigint[])`,
+		userID, pgArray,
 	).Scan(&rows).Error; err != nil {
 		return nil, nil, err
 	}
@@ -1415,12 +1422,34 @@ func (s *EventsMissionsService) emReconcileBeginnerMissions(ctx context.Context,
 		}
 	}
 
-	// Deterministic metric update order by master ID.
-	metricIDs := make([]int64, 0, len(metrics))
-	for id := range metrics {
-		metricIDs = append(metricIDs, id)
+	// C# iterates metrics.Values in Dictionary insertion order.
+	// Order matches BeginnerMissionProgress.cs assignment sequence:
+	// Profile (7,13,19,25,31,37,27,28,29), Characters (8,14,33,34), Posters (15,16),
+	// Photos (10,26), Album (11), Stamps (21), Circle (38), Auditions (4,40),
+	// Stories (1,23), Lives (3,20,35,41,2,32,39,5,22), then remaining TryAdd ids (9,17).
+	metricOrder := []int64{
+		7, 13, 19, 25, 31, 37, 27, 28, 29,
+		8, 14, 33, 34,
+		15, 16,
+		10, 26,
+		11, 21, 38,
+		4, 40,
+		1, 23,
+		3, 20, 35, 41, 2, 32, 39, 5, 22,
+		9, 17,
 	}
-	sort.Slice(metricIDs, func(i, j int) bool { return metricIDs[i] < metricIDs[j] })
+	seenMetric := make(map[int64]bool, len(metricOrder))
+	for _, id := range metricOrder {
+		seenMetric[id] = true
+	}
+	extraMetricIDs := make([]int64, 0)
+	for id := range metrics {
+		if !seenMetric[id] {
+			extraMetricIDs = append(extraMetricIDs, id)
+		}
+	}
+	sort.Slice(extraMetricIDs, func(i, j int) bool { return extraMetricIDs[i] < extraMetricIDs[j] })
+	metricIDs := append(metricOrder, extraMetricIDs...)
 	for _, id := range metricIDs {
 		if !masters[id] {
 			continue
@@ -1431,18 +1460,35 @@ func (s *EventsMissionsService) emReconcileBeginnerMissions(ctx context.Context,
 	}
 
 	// Aggregates: 6, 12, 18, 24, 30, 36, 42 computed from completed rows.
+	// C# checks each mission's current stage goal and updates the completed set
+	// after each aggregate update so 42 sees fresh 6/12/... states.
 	completedSet := make(map[int64]bool)
-	var completedIDs []int64
+	var completedRows []struct {
+		MissionMasterID      int64  `gorm:"column:mission_master_id"`
+		Progress             int64  `gorm:"column:progress"`
+		Status               int32  `gorm:"column:status"`
+		ClaimedAt            *int64 `gorm:"column:claimed_at"`
+		CurrentStageMasterID int64  `gorm:"column:current_stage_master_id"`
+	}
 	if err := db.WithContext(ctx).Raw(
-		`SELECT DISTINCT mission_master_id FROM mission_progress
-		 WHERE user_id = ? AND period_key = 'permanent' AND mission_master_id >= 1 AND mission_master_id <= 41
-		   AND (claimed_at IS NOT NULL OR status >= 2)`,
+		`SELECT mission_master_id, progress, status, claimed_at, current_stage_master_id FROM mission_progress
+		 WHERE user_id = ? AND period_key = 'permanent' AND mission_master_id >= 1 AND mission_master_id <= 42`,
 		userID,
-	).Scan(&completedIDs).Error; err != nil {
+	).Scan(&completedRows).Error; err != nil {
 		return err
 	}
-	for _, id := range completedIDs {
-		completedSet[id] = true
+	for _, r := range completedRows {
+		claimedOrCleared := r.ClaimedAt != nil
+		if m, ok := s.findMissionMaster(r.MissionMasterID); ok {
+			stages := emSortedStages(m)
+			idx := emFindStageIndex(stages, r.CurrentStageMasterID)
+			if idx >= 0 {
+				claimedOrCleared = claimedOrCleared || (r.Status >= emStatusCleared && stages[idx].StageGoalValue > 0 && r.Progress >= stages[idx].StageGoalValue)
+			}
+		}
+		if claimedOrCleared {
+			completedSet[r.MissionMasterID] = true
+		}
 	}
 	for _, id := range []int64{6, 12, 18, 24, 30, 36, 42} {
 		if !masters[id] {
@@ -1460,6 +1506,16 @@ func (s *EventsMissionsService) emReconcileBeginnerMissions(ctx context.Context,
 		}
 		if err := upsert(ctx, db, userID, id, count, true, true); err != nil {
 			return err
+		}
+		m, ok := s.findMissionMaster(id)
+		if ok {
+			stages := emSortedStages(m)
+			cleared := count >= stages[0].StageGoalValue
+			if !cleared {
+				delete(completedSet, id)
+			} else {
+				completedSet[id] = true
+			}
 		}
 	}
 	return nil

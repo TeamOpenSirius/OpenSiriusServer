@@ -2,6 +2,7 @@ package handler
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -270,13 +271,37 @@ func RegisterLivesRoutes(r *gin.Engine, svc *service.Container) {
 			if err != nil {
 				var staminaErr *service.InsufficientStaminaError
 				if errors.As(err, &staminaErr) {
-					WriteFault(c, http.StatusOK, 1, staminaErr.Error())
+					updatedUser := staminaErr.UpdatedUser
+					if updatedUser == nil {
+						updatedUser = ls.LiveStartUser(c.Request.Context(), p.PublicUserID)
+					}
+					updates := make([]any, 0, 1)
+					if updatedUser != nil {
+						updates = append(updates, updatedUser)
+					}
+					_ = apiwire.Result{
+						StatusCode: http.StatusOK,
+						Faults: []*protocol.Fault{{
+							ErrorCode:  "InsufficientStamina",
+							Message:    fmt.Sprintf("Required stamina: %d; current stamina: %d.", staminaErr.Required, staminaErr.Current),
+							StackTrace: "",
+						}},
+						Payload: service.EmptyLiveUnit(0),
+						Updates: updates,
+						Deletes: []any{},
+						Effects: []any{},
+					}.Write(c)
 					return
 				}
-				c.Status(http.StatusConflict)
+				writeLiveUnhandledException(c, err)
 				return
 			}
-			WriteOK(c, unit, []any{}, []any{}, []any{})
+			updatedUser := ls.LiveStartUser(c.Request.Context(), p.PublicUserID)
+			updates := make([]any, 0, 1)
+			if updatedUser != nil {
+				updates = append(updates, updatedUser)
+			}
+			WriteOK(c, unit, updates, []any{}, []any{})
 		}
 	}
 	g.POST("/Start", startLiveHandler(service.LiveModeNormal))
@@ -432,4 +457,10 @@ func WriteOKWithStatus(c *gin.Context, statusCode int, payload any) {
 		Deletes:    []any{},
 		Effects:    []any{},
 	}.Write(c)
+}
+
+func writeLiveUnhandledException(c *gin.Context, err error) {
+	c.Header("X-FM", "")
+	c.Data(http.StatusInternalServerError, "text/plain; charset=utf-8",
+		[]byte(fmt.Sprintf("System.IO.InvalidDataException: %v", err)))
 }
