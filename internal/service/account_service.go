@@ -18,6 +18,7 @@ import (
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/apiwire"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/core"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"github.com/vmihailenco/msgpack/v5"
@@ -122,6 +123,11 @@ func (s *AccountService) Register(ctx context.Context, payload protocol.Register
 		}
 		if err := tx.Select("*").Create(&profile).Error; err != nil {
 			return fmt.Errorf("create user_profile: %w", err)
+		}
+		if err := tx.Model(&model.UserProfile{}).
+			Where("user_id = ?", acc.ID).
+			UpdateColumn("tutorial_status", int32(protocol.TutorialStatus_Start)).Error; err != nil {
+			return fmt.Errorf("set initial tutorial_status: %w", err)
 		}
 
 		wallets := []model.AssetWallet{
@@ -645,18 +651,18 @@ func ToProtocolUser(p *model.UserProfile, wallets []model.AssetWallet) *protocol
 	}
 	var circleRestrictEnd time.Time
 	if p.CircleUsageRestrictionsEndAt != nil {
-		circleRestrictEnd = time.UnixMilli(*p.CircleUsageRestrictionsEndAt).UTC()
+		circleRestrictEnd = accountJSTWireTime(*p.CircleUsageRestrictionsEndAt)
 	}
 	var splashAt time.Time
 	if p.SplashLastDisplayedAt != nil {
-		splashAt = time.UnixMilli(*p.SplashLastDisplayedAt).UTC()
+		splashAt = accountJSTWireTime(*p.SplashLastDisplayedAt)
 	}
 	return &protocol.User{
 		Id:                             p.UserID,
 		PlayerRank:                     p.PlayerRank,
 		CurrentRankPoint:               int32(p.CurrentRankPoint),
 		CurrentStamina:                 p.CurrentStamina,
-		MaxStaminaRestoredAt:           time.UnixMilli(p.MaxStaminaRestoredAt).UTC(),
+		MaxStaminaRestoredAt:           accountJSTWireTime(p.MaxStaminaRestoredAt),
 		PaidJewel:                      paidJewel,
 		FreeJewel:                      freeJewel,
 		Coin:                           coin,
@@ -664,7 +670,7 @@ func ToProtocolUser(p *model.UserProfile, wallets []model.AssetWallet) *protocol
 		StaminaRecoverTimesWithJewel:   p.StaminaRecoverTimesWithJewel,
 		CircleUsageRestrictionsEndTime: circleRestrictEnd,
 		CircleId:                       circleID,
-		GameStartAt:                    time.UnixMilli(p.GameStartAt).UTC(),
+		GameStartAt:                    accountJSTWireTime(p.GameStartAt),
 		HashUserId:                     p.HashUserID,
 		BanLevel:                       protocol.BanLevels(p.BanLevel),
 		TutorialStatus:                 protocol.TutorialStatus(p.TutorialStatus),
@@ -673,6 +679,18 @@ func ToProtocolUser(p *model.UserProfile, wallets []model.AssetWallet) *protocol
 		IsCapedPlayerRank:              p.IsCapedPlayerRank,
 		RequireCapedPlayerRankAnnounce: p.RequireCapedPlayerRankAnnounce,
 	}
+}
+
+func accountJSTWireTime(ms int64) time.Time {
+	if ms <= 0 {
+		return time.Time{}
+	}
+	jst := time.UnixMilli(ms).In(core.JST)
+	return time.Date(
+		jst.Year(), jst.Month(), jst.Day(),
+		jst.Hour(), jst.Minute(), jst.Second(), jst.Nanosecond(),
+		time.UTC,
+	)
 }
 
 func encodeProtocolUser(enc *msgpack.Encoder, value reflect.Value) error {

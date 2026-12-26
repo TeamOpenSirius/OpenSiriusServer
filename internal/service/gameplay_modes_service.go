@@ -4041,7 +4041,7 @@ func (s *GameplayModesService) GetTripleCastTopMenuInformation(
 	borders := gameplayCalculateTripleCastBorders(
 		s.masterDB(), master, state.Basic.CurrentClassType, scores,
 	)
-	groupLowest := int32(len(members))
+	groupLowest := int32(len(rows))
 	groupNumber := state.GroupNumber
 	result := &protocol.LeagueTopMenuInformationResult{
 		DisplayStartAt:         state.Schedule.DisplayStartAt.UTC(),

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"github.com/gin-gonic/gin"
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 func partyInboxStatus(err error) int {
@@ -39,6 +42,56 @@ func writePIBoolResult(c *gin.Context, res *service.PartyInboxResult[*protocol.B
 		return
 	}
 	WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, res.CompressUpdates)
+}
+
+func writeLessonPlainFailure(c *gin.Context, statusCode int) {
+	body, err := msgpack.Marshal(&protocol.BooleanResult{IsSuccess: false})
+	if err != nil {
+		c.Status(statusCode)
+		return
+	}
+	c.Data(statusCode, apiwire.ContentType, body)
+}
+
+func writeLessonStatusProblem(c *gin.Context, statusCode int) {
+	title := "Bad Request"
+	rfcSection := "15.5.1"
+	if statusCode == http.StatusInternalServerError {
+		title = "Internal Server Error"
+		rfcSection = "15.6.1"
+	} else if statusCode == http.StatusNotFound {
+		title = "Not Found"
+		rfcSection = "15.5.5"
+	}
+	var traceID [16]byte
+	var spanID [8]byte
+	traceStr := "00-00000000000000000000000000000000-0000000000000000-00"
+	if _, err1 := rand.Read(traceID[:]); err1 == nil {
+		if _, err2 := rand.Read(spanID[:]); err2 == nil {
+			traceStr = "00-" + fmtHex(traceID[:]) + "-" + fmtHex(spanID[:]) + "-00"
+		}
+	}
+	body, err := json.Marshal(map[string]any{
+		"type":    "https://tools.ietf.org/html/rfc9110#section-" + rfcSection,
+		"title":   title,
+		"status":  statusCode,
+		"traceId": traceStr,
+	})
+	if err != nil {
+		c.Status(statusCode)
+		return
+	}
+	c.Data(statusCode, "application/problem+json; charset=utf-8", body)
+}
+
+func fmtHex(b []byte) string {
+	const hexDigits = "0123456789abcdef"
+	out := make([]byte, len(b)*2)
+	for i, v := range b {
+		out[i*2] = hexDigits[v>>4]
+		out[i*2+1] = hexDigits[v&0x0f]
+	}
+	return string(out)
 }
 
 // RegisterPartiesLessonsRoutes mounts PartiesController and LessonsController.
@@ -272,12 +325,12 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			payload, err := apiwire.ReadRequest[*protocol.FinishLessonPayload](c)
 			if err != nil || payload == nil {
-				c.Status(http.StatusBadRequest)
+				writeLessonStatusProblem(c, http.StatusBadRequest)
 				return
 			}
 			res, err := pi.FinishLesson(c.Request.Context(), p.AccountID, payload)
 			if err != nil {
-				c.Status(partyInboxStatus(err))
+				writeLessonStatusProblem(c, partyInboxStatus(err))
 				return
 			}
 			WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
@@ -305,16 +358,24 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			baseID, ok := parseRouteID(c, "characterBaseMasterId")
 			if !ok || baseID <= 0 || !matchOptionalQueryID(c, "characterBaseMasterId", baseID) {
-				writeBoolFailure(c, http.StatusBadRequest)
+				writeLessonPlainFailure(c, http.StatusBadRequest)
 				return
 			}
 			payload, err := apiwire.ReadRequest[*protocol.SetLessonPartyPayload](c)
 			if err != nil || payload == nil {
-				writeBoolFailure(c, http.StatusBadRequest)
+				writeLessonPlainFailure(c, http.StatusBadRequest)
 				return
 			}
 			res, err := pi.SetLessonParty(c.Request.Context(), p.AccountID, baseID, payload)
-			writePIBoolResult(c, res, err)
+			if err != nil {
+				writeLessonPlainFailure(c, partyInboxStatus(err))
+				return
+			}
+			if res == nil {
+				writeLessonPlainFailure(c, http.StatusInternalServerError)
+				return
+			}
+			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, res.CompressUpdates)
 		})
 
 		lessons.POST("/:characterBaseMasterId/SetPartyLeader/:leaderPosition", func(c *gin.Context) {
@@ -327,11 +388,19 @@ func RegisterPartiesLessonsRoutes(r *gin.Engine, svc *service.Container) {
 			if !ok || !lok || baseID <= 0 || leaderPos <= 0 ||
 				!matchOptionalQueryID(c, "characterBaseMasterId", baseID) ||
 				!matchOptionalQueryInt32(c, "leaderPosition", leaderPos) {
-				writeBoolFailure(c, http.StatusBadRequest)
+				writeLessonPlainFailure(c, http.StatusBadRequest)
 				return
 			}
 			res, err := pi.SetLessonPartyLeader(c.Request.Context(), p.AccountID, baseID, leaderPos)
-			writePIBoolResult(c, res, err)
+			if err != nil {
+				writeLessonPlainFailure(c, partyInboxStatus(err))
+				return
+			}
+			if res == nil {
+				writeLessonPlainFailure(c, http.StatusInternalServerError)
+				return
+			}
+			WriteOKCompressed(c, res.Payload, res.Updates, res.Deletes, res.Effects, false, res.CompressUpdates)
 		})
 	}
 }

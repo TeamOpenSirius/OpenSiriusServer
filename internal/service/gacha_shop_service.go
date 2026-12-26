@@ -1420,7 +1420,7 @@ func (c *Container) UpdateShopLastViewedAt(ctx context.Context, userID int64, pa
 }
 
 // MarkFlashSaleStagesRead persists completed/read flash sale stage state.
-func (c *Container) MarkFlashSaleStagesRead(ctx context.Context, userID int64, stageIDs []int64) error {
+func (c *Container) MarkFlashSaleStagesRead(ctx context.Context, userID int64, stageIDs []int64) ([]protocol.IDataObjectUnion, error) {
 	ids := make([]int64, 0, len(stageIDs))
 	seen := make(map[int64]struct{}, len(stageIDs))
 	for _, id := range stageIDs {
@@ -1433,11 +1433,12 @@ func (c *Container) MarkFlashSaleStagesRead(ctx context.Context, userID int64, s
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
+	updates := make([]protocol.IDataObjectUnion, 0, len(ids))
 	if len(ids) == 0 {
-		return nil
+		return updates, nil
 	}
 	nowMs := c.gachaShopNowUTC().UnixMilli()
-	return c.WithTx(ctx, func(tx *gorm.DB) error {
+	err := c.WithTx(ctx, func(tx *gorm.DB) error {
 		for _, id := range ids {
 			if err := tx.WithContext(ctx).Exec(`
 				INSERT INTO user_flash_sale_stage_states (
@@ -1454,6 +1455,22 @@ func (c *Container) MarkFlashSaleStagesRead(ctx context.Context, userID int64, s
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		updates = append(updates, protocol.IDataObjectUnion{
+			Key: 151,
+			Value: &protocol.FlashSaleStage{
+				Id:                     id,
+				FlashSaleStageMasterId: id,
+				PurchaseLimitedAt:      nil,
+				IsDefault:              false,
+				IsCompleted:            true,
+			},
+		})
+	}
+	return updates, nil
 }
 
 // RollRoulette executes a transactional roulette spin and persists its state.
@@ -1469,11 +1486,11 @@ func (c *Container) RollRoulette(ctx context.Context, userID, rouletteMasterID i
 	}
 	md := c.MasterData.Current()
 	if md == nil || md.RouletteMaster == nil {
-		return nil, &DomainStateError{Reason: "roulette_master_not_found", StatusCode: 400}
+		return nil, &DomainStateError{Reason: "roulette_master_not_found", StatusCode: 404}
 	}
 	master, ok := md.RouletteMaster.Find(rouletteMasterID)
 	if !ok || master.Id <= 0 {
-		return nil, &DomainStateError{Reason: "roulette_master_not_found", StatusCode: 400}
+		return nil, &DomainStateError{Reason: "roulette_master_not_found", StatusCode: 404}
 	}
 	prizes := make([]*protocol.RoulettePrizeMaster, 0, len(master.Prizes))
 	for _, prize := range master.Prizes {
@@ -1482,11 +1499,11 @@ func (c *Container) RollRoulette(ctx context.Context, userID, rouletteMasterID i
 		}
 	}
 	if len(prizes) == 0 {
-		return nil, &DomainStateError{Reason: "roulette_prizes_missing", StatusCode: 400}
+		return nil, &DomainStateError{Reason: "roulette_prizes_missing", StatusCode: 422}
 	}
 	sort.Slice(prizes, func(i, j int) bool { return prizes[i].Slot < prizes[j].Slot })
 	if master.RouletteTicketItemMasterId <= 0 || master.RequiredTicketQuantity <= 0 {
-		return nil, &DomainStateError{Reason: "roulette_ticket_cost_missing", StatusCode: 400}
+		return nil, &DomainStateError{Reason: "roulette_ticket_cost_missing", StatusCode: 422}
 	}
 	totalTicketCost := int64(master.RequiredTicketQuantity) * int64(rollCount)
 	var pointItemMasterID int64
@@ -1504,7 +1521,7 @@ func (c *Container) RollRoulette(ctx context.Context, userID, rouletteMasterID i
 				userID, itemTypeThing, master.RouletteTicketItemMasterId).
 			First(&ticket).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && ticket.Quantity < totalTicketCost {
-			return &DomainStateError{Reason: "insufficient_ticket", StatusCode: 400}
+			return &DomainStateError{Reason: "insufficient_ticket", StatusCode: 409}
 		}
 		if err != nil {
 			return err

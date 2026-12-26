@@ -3,6 +3,7 @@ package apiwire
 import (
 	"bytes"
 	"net/http"
+	"reflect"
 
 	mastergory "github.com/TeamOpenSirius/MasterGory"
 	"github.com/gin-gonic/gin"
@@ -13,7 +14,8 @@ import (
 const ContentType = "application/vnd.msgpack"
 
 // Result models the 5-segment concatenated MessagePack response stream expected by the client:
-//   faults[] + payload + updates[] + deletes[] + effects[]
+//
+//	faults[] + payload + updates[] + deletes[] + effects[]
 type Result struct {
 	StatusCode      int
 	Faults          any
@@ -78,6 +80,13 @@ func (r Result) Write(c *gin.Context) error {
 func orEmpty(v any) any {
 	if v == nil {
 		return emptySlice
+	}
+	value := reflect.ValueOf(v)
+	switch value.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		if value.IsNil() {
+			return emptySlice
+		}
 	}
 	return v
 }

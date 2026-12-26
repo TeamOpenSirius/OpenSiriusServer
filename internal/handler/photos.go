@@ -184,7 +184,7 @@ func RegisterPhotosRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		isAllReset, valid := parseBoolParam(c.Param("isAllReset"))
 		if !valid {
-			writeBoolFailure(c, http.StatusBadRequest)
+			c.Status(http.StatusNotFound)
 			return
 		}
 		if raw := c.Query("isAllReset"); raw != "" {
@@ -340,17 +340,17 @@ func RegisterPhotosRoutes(r *gin.Engine, svc *service.Container) {
 	phs.POST("/GeneratePhoto", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
 		if !ok {
-			writeResult(c, http.StatusUnauthorized, &protocol.GeneratePhotoResult{}, nil, nil, nil)
+			writeResult(c, http.StatusUnauthorized, generatePhotoFailureResult{}, nil, nil, nil)
 			return
 		}
 		payload, err := apiwire.ReadRequest[protocol.GeneratePhotoPayload](c)
 		if err != nil {
-			writeResult(c, http.StatusBadRequest, &protocol.GeneratePhotoResult{}, nil, nil, nil)
+			writeResult(c, http.StatusBadRequest, generatePhotoFailureResult{}, nil, nil, nil)
 			return
 		}
 		res, err := photos.GeneratePhoto(c.Request.Context(), p.AccountID, payload)
 		if err != nil {
-			writeServiceFailure(c, err, &protocol.GeneratePhotoResult{})
+			writeServiceFailure(c, err, generatePhotoFailureResult{})
 			return
 		}
 		writeResult(c, http.StatusOK, res.Payload, res.Updates, res.Deletes, res.Effects)
@@ -521,4 +521,14 @@ func RegisterPhotosRoutes(r *gin.Engine, svc *service.Container) {
 	}
 	r.GET("/photos/:accountId/:photoId/image.jpg", compat)
 	r.HEAD("/photos/:accountId/:photoId/image.jpg", compat)
+}
+
+type generatePhotoFailureResult struct {
+	_msgpack            struct{} `msgpack:",as_array"`
+	PhotoID             int64
+	FileName            *string
+	SasToken            *string
+	Rarity              protocol.PhotoRarities
+	SignMasterID        *int64
+	PhotoEffectMasterID *int64
 }

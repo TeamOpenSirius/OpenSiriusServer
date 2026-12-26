@@ -38,7 +38,16 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		id, _ := strconv.ParseInt(c.Query("gachaMasterId"), 10, 64)
 		res, err := svc.GetGachaCharacterLineup(c.Request.Context(), p.AccountID, id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			writeGachaShopResult(
+				c,
+				gachaReadFailureStatus(err),
+				emptyCharacterLineupResult(),
+				[]any{},
+				[]any{},
+				[]any{},
+				true,
+				false,
+			)
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
@@ -54,7 +63,16 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		id, _ := strconv.ParseInt(c.Query("gachaMasterId"), 10, 64)
 		res, err := svc.GetGachaPosterLineup(c.Request.Context(), p.AccountID, id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			writeGachaShopResult(
+				c,
+				gachaReadFailureStatus(err),
+				emptyPosterLineupResult(),
+				[]any{},
+				[]any{},
+				[]any{},
+				true,
+				false,
+			)
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
@@ -153,23 +171,35 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, err := strconv.ParseInt(c.Param("gachaMasterId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaMasterId")
+			writeEmptySelectedThings(c, http.StatusBadRequest)
 			return
 		}
 		if q := c.Query("gachaMasterId"); q != "" {
 			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
-				WriteFault(c, http.StatusBadRequest, 400, "mismatched gachaMasterId")
+				writeEmptySelectedThings(c, http.StatusBadRequest)
 				return
 			}
 		}
 		payload, err := apiwire.ReadRequest[protocol.SetSelectedThingsPayload](c)
 		if err != nil || payload.GachaThingIds == nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeEmptySelectedThings(c, http.StatusBadRequest)
 			return
 		}
 		res, err := svc.SetGachaSelectedThings(c.Request.Context(), p.AccountID, id, payload.GachaThingIds)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			statusCode := http.StatusInternalServerError
+			var rejected *service.GachaRejectedError
+			if errors.As(err, &rejected) {
+				switch rejected.Reason {
+				case "gacha_master_not_found",
+					"pickup_selection_config_not_found",
+					"pickup_selection_config_invalid":
+					statusCode = http.StatusInternalServerError
+				default:
+					statusCode = http.StatusBadRequest
+				}
+			}
+			writeEmptySelectedThings(c, statusCode)
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
@@ -183,12 +213,30 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		rid, err := strconv.ParseInt(c.Param("routeGachaDetailMasterId"), 10, 64)
 		qid, qerr := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
 		if err != nil || qerr != nil || rid <= 0 || qid <= 0 || rid != qid {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			writeGachaRollFailure(c, http.StatusBadRequest)
 			return
 		}
 		res, err := svc.RollGacha(c.Request.Context(), p.AccountID, rid)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			var rejected *service.GachaRejectedError
+			if errors.As(err, &rejected) &&
+				(rejected.Reason == "insufficient_jewel" || rejected.Reason == "insufficient_paid_jewel") {
+				_ = apiwire.Result{
+					StatusCode: http.StatusOK,
+					Faults: []*protocol.Fault{{
+						ErrorCode:  "NotEnoughThing",
+						Message:    "",
+						StackTrace: "",
+					}},
+					Payload:         emptyGachaRollResult(),
+					Updates:         []any{},
+					Deletes:         []any{},
+					Effects:         []any{},
+					CompressPayload: true,
+				}.Write(c)
+				return
+			}
+			writeGachaRollFailure(c, gachaReadFailureStatus(err))
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
@@ -201,12 +249,12 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, err := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			writeGachaRollFailure(c, http.StatusBadRequest)
 			return
 		}
 		res, err := svc.RollGacha(c.Request.Context(), p.AccountID, id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			writeGachaRollFailure(c, gachaReadFailureStatus(err))
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
@@ -219,12 +267,12 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, err := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			writeGachaRollFailure(c, http.StatusBadRequest)
 			return
 		}
 		res, err := svc.GetReRollGachaResults(c.Request.Context(), p.AccountID, id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			writeGachaRollFailure(c, gachaReadFailureStatus(err))
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
@@ -237,12 +285,12 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, err := strconv.ParseInt(c.Query("gachaDetailMasterId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaDetailMasterId")
+			writeBooleanFailure(c, http.StatusBadRequest)
 			return
 		}
 		okRes, err := svc.DecideReRollGacha(c.Request.Context(), p.AccountID, id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			writeBooleanFailure(c, gachaReadFailureStatus(err))
 			return
 		}
 		WriteOK(c, &protocol.BooleanResult{IsSuccess: okRes}, []any{}, []any{}, []any{})
@@ -391,14 +439,25 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		payload, err := apiwire.ReadRequest[protocol.FlashSaleReadStagePayload](c)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeBooleanFailure(c, http.StatusBadRequest)
 			return
 		}
-		if err := svc.MarkFlashSaleStagesRead(c.Request.Context(), p.AccountID, payload.ReadFlashSaleStageIds); err != nil {
+		if payload.ReadFlashSaleStageIds == nil {
+			c.String(
+				http.StatusInternalServerError,
+				"System.ArgumentNullException: Value cannot be null. (Parameter 'source')\n"+
+					"   at System.Linq.ThrowHelper.ThrowArgumentNullException(ExceptionArgument argument)\n"+
+					"   at System.Linq.Enumerable.Where[TSource](IEnumerable`1 source, Func`2 predicate)\n"+
+					"   at Sirius.Server.FlashSale.FlashSaleService.MarkStagesReadAsync(Int64 accountId, IReadOnlyList`1 flashSaleStageMasterIds, CancellationToken cancellationToken)\n",
+			)
+			return
+		}
+		updates, err := svc.MarkFlashSaleStagesRead(c.Request.Context(), p.AccountID, payload.ReadFlashSaleStageIds)
+		if err != nil {
 			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
 			return
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, updates, []any{}, []any{})
 	})
 
 	// ---- RoulettesController (api/Roulettes) ----
@@ -411,16 +470,92 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		mid, err := strconv.ParseInt(c.Query("mRouletteId"), 10, 64)
 		cnt, cerr := strconv.Atoi(c.Query("rollCount"))
 		if err != nil || cerr != nil || mid <= 0 || cnt <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid roulette parameters")
+			writeRouletteFailure(c, http.StatusBadRequest)
 			return
 		}
 		res, err := svc.RollRoulette(c.Request.Context(), p.AccountID, mid, int32(cnt))
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			statusCode := http.StatusInternalServerError
+			var rejected *service.DomainStateError
+			if errors.As(err, &rejected) {
+				switch rejected.Reason {
+				case "roulette_master_not_found":
+					statusCode = http.StatusNotFound
+				case "insufficient_ticket":
+					statusCode = http.StatusConflict
+				case "roulette_prizes_missing", "roulette_ticket_cost_missing":
+					statusCode = http.StatusUnprocessableEntity
+				default:
+					statusCode = http.StatusBadRequest
+				}
+			}
+			writeRouletteFailure(c, statusCode)
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
 	})
+}
+
+func gachaReadFailureStatus(err error) int {
+	var rejected *service.GachaRejectedError
+	if errors.As(err, &rejected) {
+		return http.StatusBadRequest
+	}
+	return http.StatusInternalServerError
+}
+
+func emptyGachaRollResult() *protocol.GachaRollResult {
+	return &protocol.GachaRollResult{
+		MGachaMasterId:            0,
+		ReceivedThings:            []*protocol.GachaThingResult{},
+		ReceivedBonusThings:       []*protocol.ReceivedThing{},
+		ReceivedDetailBonusThings: []*protocol.ReceivedThing{},
+		ReceivedRollBonusThings:   []*protocol.ReceivedThing{},
+	}
+}
+
+func emptyCharacterLineupResult() *protocol.CharacterLineupResult {
+	return &protocol.CharacterLineupResult{
+		NormalProbabilities: []*protocol.CharacterRarityProbability{},
+		FixedProbabilities:  []*protocol.CharacterRarityProbability{},
+		NormalLineupItems:   []*protocol.GachaLineupItemProbability{},
+		FixedLineupItems:    []*protocol.GachaLineupItemProbability{},
+	}
+}
+
+func emptyPosterLineupResult() *protocol.PosterLineupResult {
+	return &protocol.PosterLineupResult{
+		NormalProbabilities: []*protocol.PosterRarityProbability{},
+		FixedProbabilities:  []*protocol.PosterRarityProbability{},
+		NormalLineupItems:   []*protocol.GachaLineupItemProbability{},
+		FixedLineupItems:    []*protocol.GachaLineupItemProbability{},
+	}
+}
+
+func writeGachaRollFailure(c *gin.Context, statusCode int) {
+	writeGachaShopResult(
+		c,
+		statusCode,
+		emptyGachaRollResult(),
+		[]any{},
+		[]any{},
+		[]any{},
+		true,
+		false,
+	)
+}
+
+func writeRouletteFailure(c *gin.Context, statusCode int) {
+	writeGachaShopResult(
+		c,
+		statusCode,
+		&protocol.RouletteRollResult{RollResults: []*protocol.RollResult{}},
+		[]any{},
+		[]any{},
+		[]any{},
+		false,
+		false,
+	)
 }
 
 func writeGachaShopResult(

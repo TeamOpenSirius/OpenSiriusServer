@@ -143,13 +143,13 @@ func RegisterTripleCastMultiRoomsRoutes(r *gin.Engine, svc *service.Container) {
 		)
 		if err != nil {
 			WriteOKCompressedWithStatus(
-				c, service.GameplayErrorStatus(err), service.EmptyMultiRoomDetail(),
+				c, service.GameplayErrorStatus(err), emptyMultiRoomDetailPayload(),
 			)
 			return
 		}
 		if detail == nil {
 			WriteOKCompressedWithStatus(
-				c, http.StatusNotFound, service.EmptyMultiRoomDetail(),
+				c, http.StatusNotFound, emptyMultiRoomDetailPayload(),
 			)
 			return
 		}
@@ -323,4 +323,24 @@ func WriteOKCompressedWithStatus(c *gin.Context, statusCode int, payload any) {
 		Effects:         []any{},
 		CompressPayload: true,
 	}.Write(c)
+}
+
+type multiRoomDetailPayload struct {
+	_msgpack                   struct{} `msgpack:",as_array"`
+	MultiRoomInformationResult *protocol.MultiRoomInformationResult
+	MultiRoomRankings          []*protocol.MultiRoomRanking
+	IsFinished                 bool
+	Password                   *string
+}
+
+func emptyMultiRoomDetailPayload() multiRoomDetailPayload {
+	return multiRoomDetailPayload{
+		MultiRoomInformationResult: &protocol.MultiRoomInformationResult{
+			HashedMultiRoomId: "",
+			RoomName:          "",
+		},
+		MultiRoomRankings: []*protocol.MultiRoomRanking{},
+		IsFinished:        true,
+		Password:          nil,
+	}
 }

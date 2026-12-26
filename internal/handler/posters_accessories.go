@@ -41,6 +41,13 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			posterID, pok := parseRouteID(c, "uPosterId")
 			epType, eok := parseRouteInt32AllowZero(c, "posterEpisodeType")
+			if eok && (epType < int32(protocol.PosterEpisodeTypes_Information) ||
+				epType > int32(protocol.PosterEpisodeTypes_Denki)) {
+				writeGachaValidationProblem(
+					c, "posterEpisodeType", c.Param("posterEpisodeType"), "invalid",
+				)
+				return
+			}
 			if !pok || !eok ||
 				!matchOptionalQueryID(c, "uPosterId", posterID) ||
 				!matchOptionalQueryInt32(c, "posterEpisodeType", epType) {
@@ -111,6 +118,10 @@ func RegisterPostersAccessoriesRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			res, err := cp.SellAccessories(c.Request.Context(), p.AccountID, payload.UAccessoryIds)
+			if err != nil && inventoryStatus(err) == http.StatusNotFound {
+				writeBoolFailure(c, http.StatusBadRequest)
+				return
+			}
 			writeInventoryBoolResult(c, res, err)
 		})
 

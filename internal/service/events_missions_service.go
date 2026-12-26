@@ -927,6 +927,9 @@ func (s *EventsMissionsService) emCollectTouchedMissions(ctx context.Context, tx
 		parts[i] = strconv.FormatInt(id, 10)
 	}
 	pgArray := "{" + strings.Join(parts, ",") + "}"
+	// Intentionally no ORDER BY: C# ReceiveCoreAsync also emits repaired mission updates
+	// in non-deterministic order (unordered query feeding Dictionary insertion order),
+	// so keep database heap order rather than imposing a new ordering contract.
 	if err := tx.WithContext(ctx).Raw(
 		`SELECT user_id, mission_master_id, period_key, progress, target, status,
 		        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
