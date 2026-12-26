@@ -5,55 +5,59 @@
 
 [中文说明](README.zh-CN.md)
 
-An unofficial open-source Go core server implementation for *World Dai Star: Yume no Stellarium* (*ワールドダイスター 夢のステラリウム* / Yumeste).
+An unofficial open-source Go server implementation for *World Dai Star: Yume no Stellarium* (*ワールドダイスター 夢のステラリウム* / Yumeste), built for protocol analysis, data structure research, backend architecture study, and archival compatibility.
 
-OpenSirius Server is a Go-based game server research project intended for protocol analysis, data structure research, backend implementation, and archival compatibility study. It can run standalone (`cmd/server`) or be imported as a Go library (`pkg/...`) by downstream deployments that add proprietary administration, account-migration gates, or platform integrations.
+## Disclaimer, Copyright & Usage Requirements
 
 > [!IMPORTANT]
-> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation: currently **450 / 454 (99.1%)** automated HTTP differential cases pass across Batches 1–7 (including **100%** on Batch 1 [5/5], Batch 3 [24/24], Batch 4 [93/93], Batch 5 [77/77], and Batch 7 [118/118], **30 / 30** `/api/data/user` union tags, and all **229 / 229** `mastermemory.db` tables), plus **13 / 13** live MagicOnion StreamingHub methods across `ICommonHub`, `ICircleHub`, and `IMultiLiveHub`.
+> **Read before using or deploying this repository.**
+>
+> - **Unofficial Project**: This project is **not** affiliated with, endorsed by, authorized by, or associated with the game's developers, publishers, or any other rights holders. All game names, trademarks, artwork, audio, text, and related intellectual property belong exclusively to their respective owners.
+> - **No Copyrighted Assets Included**: This repository contains **only** original Go server source code, schema definitions, and technical documentation. It does **not** distribute game clients, MasterData binaries (`mastermemory.db`), localization bundles, artwork, audio, private keys, or any commercial/copyrighted assets.
+> - **User Responsibility & Compliance**: You must supply your own legally obtained game data files if you run this server in a local research or archival environment. You are solely responsible for ensuring your use complies with all applicable laws, copyright regulations, and terms of service.
+> - **Research & Educational Purpose Only**: This software is provided as-is for technical study, protocol research, and preservation testing. The maintainers assume no liability for any account, data, legal, or service risks arising from its use.
 
 ## Features
 
-- **HTTP API**: Go 1.25+ with [Gin](https://github.com/gin-gonic/gin) (`397` mapped HTTP route bindings across `41` game controllers)
-- **Persistence**: PostgreSQL via [GORM](https://gorm.io) + `pgx/v5`, reusing 79 embedded SQL migrations (`pkg/db/migrations/`)
-- **Logging**: Structured logging with [Zap](https://github.com/uber-go/zap)
-- **Wire Protocol**: `application/vnd.msgpack` 5-segment stream (`faults`, `payload`, `updates`, `deletes`, `effects`) with MessagePack-CSharp 3.x `Lz4Block` / `Lz4BlockArray` compression (`pkg/apiwire`)
-- **Generated Protocol & MasterMemory Types**: Strongly typed enums, models, `[Union]` polymorphism (`IDataObject`, `INotificationObject`), and `MasterDatabase` (`pkg/protocol`)
-- **MasterData**: Powered by [`github.com/TeamOpenSirius/MasterGory`](https://github.com/TeamOpenSirius/MasterGory) with lock-free atomic snapshot hot reload (`pkg/masterdata`)
-- **Realtime Hubs**: Powered by [`github.com/TeamOpenSirius/MagicGonion`](https://github.com/TeamOpenSirius/MagicGonion) (gRPC + MessagePack StreamingHub for `ICommonHub`, `ICircleHub`, `IMultiLiveHub`)
-- **Composable Architecture**: Exported `pkg/server.App` exposes `UseHTTPMiddleware`, `MountHTTPRoutes`, `UseHubFilters`, `RegisterHub`, and `RegisterWorker` hooks so proprietary layers stay out of the core repository
+- **HTTP API**: Go 1.25+ with [Gin](https://github.com/gin-gonic/gin), organized into 13 acyclic vertical-slice domain packages covering 397 HTTP route bindings
+- **Persistence**: PostgreSQL via [GORM](https://gorm.io) + `pgx/v5`, with 79 embedded SQL migrations (`pkg/db/migrations/`) and serializable transaction retry helpers
+- **Wire Protocol**: `application/vnd.msgpack` 5-segment response stream (`faults`, `payload`, `updates`, `deletes`, `effects`) with `Lz4Block` / `Lz4BlockArray` compression (`pkg/apiwire`)
+- **Typed Protocol & MasterData**: Strongly typed enums, models, `[Union]` polymorphism (`IDataObject`, `INotificationObject`), and lock-free atomic `MasterDatabase` hot reload via [`github.com/TeamOpenSirius/MasterGory`](https://github.com/TeamOpenSirius/MasterGory)
+- **Realtime StreamingHub**: Built-in gRPC + MessagePack StreamingHub server powered by [`github.com/TeamOpenSirius/MagicGonion`](https://github.com/TeamOpenSirius/MagicGonion) (`ICommonHub`, `ICircleHub`, `IMultiLiveHub`)
+- **Structured Logging & Game Clock**: [Zap](https://github.com/uber-go/zap) structured logging and JST game-day clock utilities (`pkg/core`)
+- **Composable Library API**: Exported `pkg/server.App` supports mounting custom middleware, routes, hub filters, and background workers cleanly
 
 ## Implementation Status
 
 Status legend:
-- `✅` Core business logic ported and verified via live C# vs Go differential testing
-- `🟡` Core business logic ported and compiling; edge-case validation or deeper parity hardening in progress
+- `✅` Implemented with persistent PostgreSQL business logic
+- `🟡` Implemented with baseline logic or ongoing edge-case refinement
 
-| Area | Main Endpoints / Hubs | Status | Notes |
+| Feature Area | Main Endpoints / Hubs | Status | Summary |
 | --- | --- | --- | --- |
-| Environment & Maintenance | `/api/Environment*`, `/api/Maintenance`, `/api/payments/*` | `✅` | 8 route bindings; 5/5 unauthenticated diffcheck passing |
-| Account & Login | `/api/Account/*`, `/api/Login` | `✅` | 15 route bindings; registration, auth, session revocation, takeover, confirmation codes |
-| Data & Home | `/api/data/master`, `/api/data/user`, `/api/Home/*` | `✅` | 43 route bindings; `/api/data/user` matches 30/30 union tags (641/641 objects) |
-| Player & Profile | `/api/Player/*`, `/api/Profiles/Edit` | `✅` | 10 route bindings; tutorial state machine, home preferences, profile validation |
-| Characters & Missions | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `✅` | 19 route bindings; full upgrade/blossom/board/rank/mission logic |
-| Posters & Accessories | `/api/Posters/*`, `/api/Accessories/*` | `✅` | 11 route bindings; poster limit-break, ability unlock, accessory crafting/selling |
-| Parties & Lessons | `/api/Parties/*`, `/api/Lessons/*` | `✅` | 16 route bindings; party slots/copy/auto-fill, lesson finish & party assignment |
-| Items, Possessions & Inboxes | `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `✅` | 10 route bindings; item consumption, inbox claiming & expiration |
-| Lives | `/api/Lives/*` | `✅` | 26 route bindings; live start/finish, scoring, stamina, rewards, replays, course rankings |
-| Auditions & Leagues | `/api/Auditions/*`, `/api/Leagues/*` | `✅` | 9 route bindings; audition stages, league seasons & rankings |
-| TripleCast & MultiRooms | `/api/TripleCast/*`, `/api/MultiRooms/*` | `✅` | 23 route bindings; TripleCast schedule/live & MultiRoom lifecycle |
-| Gacha, Shops, FlashSale & Roulette | `/api/Gachas/*`, `/api/Shops/*`, `/api/FlashSale/*`, `/api/Roulettes/*` | `✅` | 28 route bindings; weighted draw/pity/reroll, serializable market refresh, view states |
-| Events & Missions | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `✅` | 81 route bindings; story/non-story events, rankings, mission reconciliation & reward claiming |
-| Episodes & Comics | `/api/Episodes/*`, `/api/Comics/*` | `✅` | 5 route bindings; episode details/read/read-all & comic read |
-| Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `✅` | 65 route bindings; circle CRUD/chat/invitations, friend requests & favorites |
-| Photos | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `✅` | 28 route bindings; photo generation, album, favorites, frames & asset serving |
-| Realtime Hubs (MagicGonion) | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `✅` | 31 hub methods backed by `MagicGonion` (1:1 C# parity audit completed; verified against C# `MagicOnion.Client 7.0.6`) |
+| Environment & Maintenance | `/api/Environment*`, `/api/Maintenance`, `/api/payments/*` | `✅` | Client version, asset/master/realtime URLs, ping, maintenance & payment endpoints |
+| Account & Authentication | `/api/Account/*`, `/api/Login` | `✅` | Registration, token auth, single-active-session rotation, takeover, confirmation codes, deletion |
+| User Data & Home | `/api/data/master`, `/api/data/user`, `/api/Home/*` | `✅` | MasterData manifest, full 30-tag user-data snapshot, new-user seeding, login bonus & notifications |
+| Player & Profile | `/api/Player/*`, `/api/Profiles/Edit` | `✅` | Tutorial state machine, stamina recovery, Home BGM/display preferences, game hints, profile editing |
+| Characters & Missions | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `✅` | Experience, bulk level-up, awakening, talent bloom, sense enhancement, costumes, star rank & missions |
+| Posters & Accessories | `/api/Posters/*`, `/api/Accessories/*` | `✅` | Poster level-up, limit break, ability/story unlock, accessory crafting, leveling, locking & selling |
+| Parties, Lessons & Inventory | `/api/Parties/*`, `/api/Lessons/*`, `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `✅` | Party editing/copy/TripleCast parties, lesson settlement, buff items, favorite stamps, inbox claiming |
+| Live Gameplay | `/api/Lives/*` | `✅` | Solo/Bonus/Concert/Ghost/Course live start, `FinishAndValidate` scoring, timing events, rewards & rankings |
+| Competitive Modes | `/api/Auditions/*`, `/api/Leagues/*`, `/api/TripleCast/*`, `/api/MultiRooms/*` | `✅` | Auditions, League seasons & rankings, TripleCast schedules/lives, scheduled MultiRooms |
+| Gacha & Roulette | `/api/Gachas/*`, `/api/Roulettes/*` | `✅` | Weighted draws, pity/ceilings, reroll gacha, pickup selection, lineups, histories & roulettes |
+| Shops & FlashSale | `/api/Shops/*`, `/api/FlashSale/*` | `✅` | Market refresh/exchange, jewel shop purchases, music score exchange, permanent market & flash sales |
+| Events & Missions | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `✅` | Story & non-story events, rankings, Dugong Run, daily/weekly/beginner/aggregate mission engine |
+| Episodes & Comics | `/api/Episodes/*`, `/api/Comics/*` | `✅` | Episode details with optional localized scene-asset index, read/read-all rewards & comics |
+| Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `✅` | Circle CRUD/search/membership/support/theater, friend requests, blocks, favorites & invitation missions |
+| Photos & Albums | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `✅` | Photo generation, album presets, slots/frames, favorites & static photo asset serving |
+| Realtime Hubs | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `✅` | Authenticated StreamingHubs for presence, persisted circle chat/activity logs & MultiLive rooms |
 
 ## Project Structure
 
 ```text
 .
-├── cmd/server/           # Standalone OpenSiriusServer entry point
+├── cmd/server/           # Standalone server entry point
+├── docs/                 # Technical documentation
 ├── pkg/                  # Exported reusable core packages
 │   ├── apiwire/          # 5-segment MessagePack wire format, request decoding, LZ4
 │   ├── auth/             # Session authentication middleware & principal helpers
@@ -62,9 +66,9 @@ Status legend:
 │   ├── db/               # PostgreSQL GORM connection, tx/ID helpers & 79 embedded SQL migrations
 │   ├── masterdata/       # Lock-free MasterDatabase store backed by MasterGory
 │   ├── model/            # Shared GORM persistence models
-│   ├── protocol/         # Generated MessagePack models, enums, unions, MasterDatabase, Hub constants
+│   ├── protocol/         # Protocol MessagePack models, enums, unions, MasterDatabase, Hub constants
 │   └── server/           # Composable App runtime (HTTP + MagicGonion + vertical route wiring)
-└── internal/             # Idiomatic vertical-slice domain packages (all files <= 650 LOC)
+└── internal/             # Vertical-slice domain packages
     ├── deps/             # Shared runtime dependencies
     ├── xerr/             # Unified domain Result[T] & StatusError
     ├── httpwire/         # Shared Gin response & parameter helpers
@@ -86,9 +90,9 @@ Status legend:
 
 ## Requirements
 
-- Go **1.25+**
-- **PostgreSQL** (required for running migrations and persistent game state)
-- Optional: a `mastermemory.db` artifact loaded via `MasterGory`
+- **Go 1.25+**
+- **PostgreSQL 14+** (embedded SQL migrations run automatically against your configured database)
+- User-supplied `mastermemory.db` (and optional episode scene-asset index JSON) for full MasterData-driven gameplay
 
 ## Quick Start
 
@@ -106,13 +110,18 @@ Example `config.yaml`:
 server:
   http_addr: ":8080"
   grpc_addr: ":5000"
-  mode: "debug"
+  mode: "release"
 
 database:
   dsn: "postgres://user:password@127.0.0.1:5432/sirius?sslmode=disable"
 
 masterdata:
   file_path: "data/mastermemory.db"
+  version: "1.0.0"
+  uri: "mastermemory.db"
+
+episodes:
+  index_path: ""
 
 log:
   level: "info"
@@ -126,18 +135,26 @@ go vet ./...
 go build ./...
 ```
 
+## Documentation
+
+See [`docs/README.md`](docs/README.md) for detailed technical guides:
+
+- [Architecture Overview](docs/architecture.md)
+- [Configuration & Deployment](docs/configuration-and-deployment.md)
+- [Wire Protocol & State Synchronization](docs/wire-protocol-and-sync.md)
+- [Database Schema & Migrations](docs/database-schema.md)
+- [Live Gameplay & Competitive Modes](docs/gameplay-lives.md)
+- [Progression, Economy, Events & Social Systems](docs/progression-and-economy.md)
+- [Realtime StreamingHubs](docs/realtime-hubs.md)
+
 ## Contributing
 
-Issues, protocol structure improvements, compatibility fixes, differential test fixtures, and refactoring are welcome. Before submitting packet captures or protocol samples, make sure to:
+Issues, protocol improvements, compatibility fixes, documentation improvements, and refactoring are welcome. Before submitting any pull request, issue, or protocol sample, make sure to:
 
-- Remove account credentials, session tokens, JWTs, cookies, and other authentication data.
-- Remove information that can identify real users.
-- Do not submit private keys, certificate private keys, unreleased secrets, or other sensitive material.
-- Do not submit complete game clients or official resources that you are not authorized to redistribute.
-
-## Disclaimer
-
-This project is intended for software development, protocol research, compatibility testing, and technical study. This project is not affiliated with, endorsed by, authorized by, or otherwise associated with the game's developers, publishers, or other rights holders. Game names, trademarks, artwork, and related materials remain the property of their respective owners. The repository should not contain official game clients, commercial assets, private keys, tokens, or other material that cannot legally be redistributed. Users are responsible for ensuring that their use complies with applicable laws and service terms.
+- Remove all account credentials, session tokens, JWTs, cookies, and authentication headers.
+- Remove any personally identifiable information (PII).
+- Never commit private keys, TLS certificates, secrets, or proprietary assets.
+- Never commit game clients, `mastermemory.db` files, artwork, audio, or other copyrighted materials.
 
 ## License
 
