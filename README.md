@@ -12,6 +12,7 @@ An unofficial open-source Go server implementation for *World Dai Star: Yume no 
 > [!IMPORTANT]
 > **Read before using or deploying this repository.**
 >
+> - **Pre-Release / Untested with Game Client**: This server has **not yet been tested end-to-end against a real game client**. Stability, edge-case compatibility, and completeness are not guaranteed at this stage; remaining issues are pending verification and fixes by the OpenSirius team.
 > - **Unofficial Project**: This project is **not** affiliated with, endorsed by, authorized by, or associated with the game's developers, publishers, or any other rights holders. All game names, trademarks, artwork, audio, text, and related intellectual property belong exclusively to their respective owners.
 > - **No Copyrighted Assets Included**: This repository contains **only** original Go server source code, schema definitions, and technical documentation. It does **not** distribute game clients, MasterData binaries (`mastermemory.db`), localization bundles, artwork, audio, private keys, or any commercial/copyrighted assets.
 > - **User Responsibility & Compliance**: You must supply your own legally obtained game data files if you run this server in a local research or archival environment. You are solely responsible for ensuring your use complies with all applicable laws, copyright regulations, and terms of service.

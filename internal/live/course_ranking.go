@@ -119,11 +119,6 @@ func (s *Service) UpdateClearLamp(ctx context.Context, userID, multiLiveID int64
 	return &protocol.UpdateClearLampResult{ClearLamp: protocol.ClearLamps(best)}, nil
 }
 
-// MatchingGhostLive returns a default ghost live matching response.
-func (s *Service) MatchingGhostLive(ctx context.Context, userID int64) (*protocol.GhostLiveResult, error) {
-	return &protocol.GhostLiveResult{MatchingResult: protocol.MatchingResult_Draw}, nil
-}
-
 // EditBookmark upserts the caller's music bookmark flag in music_states.
 func (s *Service) EditBookmark(ctx context.Context, userID, musicMasterID int64, bookmarkFlag int32) (bool, error) {
 	if userID <= 0 || musicMasterID <= 0 || bookmarkFlag < 0 || (bookmarkFlag & ^int32(7)) != 0 {

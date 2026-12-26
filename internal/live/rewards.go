@@ -521,6 +521,15 @@ func (s *Service) finishLivePhaseThree(r *finishLiveRun) error {
 			liveDropThings = append(liveDropThings, &protocol.LiveDropThing{ReceivedThing: &protocol.ReceivedThing{Type: protocol.ThingTypes_Coin, Id: ptrInt64(0), Quantity: coinQty, SentInbox: false}, Order: 0, LiveDropType: protocol.LiveDropTypes_Normal, IsFixedDrop: false})
 		}
 	}
+	if !isAudition && r.effectiveCleared && staminaCost > 0 {
+		mpUpdates, err := s.grantMissionPassPointAsync(ctx, tx, accountID, staminaCost, now)
+		if err != nil {
+			return err
+		}
+		for i, u := range mpUpdates {
+			r.addUpdate(fmt.Sprintf("missionPassGrant:%d", i), u)
+		}
+	}
 	grantUpdates, grantProfileChanged, err := s.grantLiveRewards(tx, accountID, grants, md, now)
 	if err != nil {
 		return err

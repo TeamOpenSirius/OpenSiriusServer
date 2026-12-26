@@ -139,12 +139,18 @@ func (h *handler) registerMultiAndSpecialRoutes(r *gin.Engine) {
 	})
 
 	g.POST("/MatchingGhostLive", func(c *gin.Context) {
-		p, ok := httpwire.MustPrincipal(c)
-		if !ok {
+		p, ok := auth.GetPrincipal(c)
+		if !ok || p.AccountID <= 0 {
+			c.Status(http.StatusUnauthorized)
 			return
 		}
 		res, err := ls.MatchingGhostLive(c.Request.Context(), p.PublicUserID)
 		if err != nil {
+			var rejected *GhostLiveMatchingError
+			if errors.As(err, &rejected) {
+				c.Status(rejected.StatusCode)
+				return
+			}
 			c.Status(http.StatusInternalServerError)
 			return
 		}
@@ -344,25 +350,29 @@ func (h *handler) registerTimingAndMusicRoutes(r *gin.Engine) {
 	})
 
 	g.POST("/CalculateTimingEvents", func(c *gin.Context) {
-		if _, ok := httpwire.MustPrincipal(c); !ok {
+		p, ok := auth.GetPrincipal(c)
+		if !ok || p.AccountID <= 0 {
+			httpwire.WriteOKWithStatus(c, http.StatusUnauthorized, (*protocol.LiveTimeEvent)(nil))
 			return
 		}
 		if _, err := httpwire.BindMsgPackBody[protocol.CalculateTimeEventPayload](c); err != nil {
-			httpwire.WriteOKWithStatus(c, http.StatusBadRequest, (*protocol.LiveTimeEvent)(nil))
+			httpwire.WriteOKCompressedWithStatus(c, http.StatusBadRequest, (*protocol.LiveTimeEvent)(nil), []any{}, []any{}, []any{}, false, false)
 			return
 		}
-		httpwire.WriteOK(c, EmptyLiveTimeEvent(), []any{}, []any{}, []any{})
+		httpwire.WriteOKCompressed(c, CalculateTimingEvents(), []any{}, []any{}, []any{}, false, false)
 	})
 
 	g.POST("/CalculateLessonTimingEvents", func(c *gin.Context) {
-		if _, ok := httpwire.MustPrincipal(c); !ok {
+		p, ok := auth.GetPrincipal(c)
+		if !ok || p.AccountID <= 0 {
+			httpwire.WriteOKWithStatus(c, http.StatusUnauthorized, (*protocol.LiveTimeEvent)(nil))
 			return
 		}
 		if _, err := httpwire.BindMsgPackBody[protocol.CalculateLessonTimeEventPayload](c); err != nil {
-			httpwire.WriteOKWithStatus(c, http.StatusBadRequest, (*protocol.LiveTimeEvent)(nil))
+			httpwire.WriteOKCompressedWithStatus(c, http.StatusBadRequest, (*protocol.LiveTimeEvent)(nil), []any{}, []any{}, []any{}, false, false)
 			return
 		}
-		httpwire.WriteOK(c, EmptyLiveTimeEvent(), []any{}, []any{}, []any{})
+		httpwire.WriteOKCompressed(c, CalculateLessonTimingEvents(), []any{}, []any{}, []any{}, false, false)
 	})
 
 	g.POST("/SelectMusicCourseRandomMusic", func(c *gin.Context) {

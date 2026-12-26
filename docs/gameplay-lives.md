@@ -218,9 +218,10 @@ scaled by stamina cost and rarity (`Rare1` = 0.3, `Rare2` = 0.5, `Rare3` = 0.8).
 Mission Pass phase rewards are claimed through the event subsystem
 (`MissionPassReceiveRewards` in `internal/event/mission_pass.go`), which validates
 the active `MissionPassMaster` and grants free and unlocked premium phase
-rewards. Note that current solo `finishLivePhaseThree` settlement does not
-directly write Mission Pass point rows; deployments should not assume stamina
-automatically increments `mission_pass_states` during Live finish.
+rewards. Eligible Live finishes also grant Mission Pass points during
+settlement, updating `mission_pass_states` for the active pass and emitting
+`MissionPass` data-object updates alongside the other protocol updates so
+clients see the new point totals immediately.
 
 ## Competitive Modes
 
@@ -282,12 +283,15 @@ duplication.
 
 ### Ghost Live
 
-`MatchingGhostLive` in the current Go codebase returns a default Draw
-`GhostLiveResult` stub. Starting a Ghost Live (`GhostLiveMasterId` metadata)
-selects persisted mode `csLiveModeGhost` (6); settlement treats Ghost separately
+`MatchingGhostLive` matches the caller against a real opponent and projects the
+opponent's party and performance data into the snapshot carried by
+`GhostLiveResult` (rather than returning a fixed Draw placeholder). Starting a
+Ghost Live (`GhostLiveMasterId` metadata) selects persisted mode `csLiveModeGhost`
+(6). Ghost live settlement compares the caller's performance against the matched
+opponent snapshot to produce the match outcome, while treating Ghost separately
 from regular drop and rate paths (`grantsLiveDrops` excludes Ghost and RateResult
 is omitted). Time events can be derived from the Ghost master's Sense notation
-master, and Ghost sessions should not award rank points or standard chart drops.
+master, and Ghost sessions do not award standard chart drops.
 
 ### Music Courses
 
