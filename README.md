@@ -10,7 +10,7 @@ An unofficial open-source Go core server implementation for *World Dai Star: Yum
 OpenSirius Server is a Go-based game server research project intended for protocol analysis, data structure research, backend implementation, and archival compatibility study. It can run standalone (`cmd/server`) or be imported as a Go library (`pkg/...`) by downstream deployments that add proprietary administration, account-migration gates, or platform integrations.
 
 > [!IMPORTANT]
-> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation (currently **310 / 336** automated HTTP differential cases passing across Batches 1–6 — including **100%** on Batch 1 [5/5], Batch 3 [24/24], Batch 4 [93/93], and Batch 5 [77/77], **30 / 30** `/api/data/user` union tags, and all **229 / 229** `mastermemory.db` tables). All 3 MagicGonion realtime hubs (`ICommonHub`, `ICircleHub`, `IMultiLiveHub`) have completed 1:1 C# parity audits.
+> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation: currently **450 / 454 (99.1%)** automated HTTP differential cases pass across Batches 1–7 (including **100%** on Batch 1 [5/5], Batch 3 [24/24], Batch 4 [93/93], Batch 5 [77/77], and Batch 7 [118/118], **30 / 30** `/api/data/user` union tags, and all **229 / 229** `mastermemory.db` tables), plus **13 / 13** live MagicOnion StreamingHub methods across `ICommonHub`, `ICircleHub`, and `IMultiLiveHub`.
 
 ## Features
 
@@ -39,7 +39,7 @@ Status legend:
 | Posters & Accessories | `/api/Posters/*`, `/api/Accessories/*` | `✅` | 11 route bindings; poster limit-break, ability unlock, accessory crafting/selling |
 | Parties & Lessons | `/api/Parties/*`, `/api/Lessons/*` | `✅` | 16 route bindings; party slots/copy/auto-fill, lesson finish & party assignment |
 | Items, Possessions & Inboxes | `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `✅` | 10 route bindings; item consumption, inbox claiming & expiration |
-| Lives | `/api/Lives/*` | `🟡` | 26 route bindings; live start/finish, scoring, stamina, rewards, replays |
+| Lives | `/api/Lives/*` | `✅` | 26 route bindings; live start/finish, scoring, stamina, rewards, replays, course rankings |
 | Auditions & Leagues | `/api/Auditions/*`, `/api/Leagues/*` | `✅` | 9 route bindings; audition stages, league seasons & rankings |
 | TripleCast & MultiRooms | `/api/TripleCast/*`, `/api/MultiRooms/*` | `✅` | 23 route bindings; TripleCast schedule/live & MultiRoom lifecycle |
 | Gacha, Shops, FlashSale & Roulette | `/api/Gachas/*`, `/api/Shops/*`, `/api/FlashSale/*`, `/api/Roulettes/*` | `✅` | 28 route bindings; weighted draw/pity/reroll, serializable market refresh, view states |

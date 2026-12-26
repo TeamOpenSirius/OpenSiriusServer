@@ -1420,17 +1420,8 @@ func (s *AccountService) createSessionTx(tx *gorm.DB, accountID int64, info apiw
 }
 
 // ToProtocolUser converts a DB UserProfile and AssetWallets into protocol.User.
-func ToProtocolUser(p *model.UserProfile, wallets []model.AssetWallet) *protocol.User {
-	var paidJewel, freeJewel, coin int32
-	for _, w := range wallets {
-		switch w.CurrencyType {
-		case currencyTypeJewel:
-			paidJewel += int32(w.PaidAmount)
-			freeJewel += int32(w.FreeAmount)
-		case currencyTypeCoin:
-			coin += int32(w.FreeAmount + w.PaidAmount)
-		}
-	}
+// Deprecated PaidJewel, FreeJewel, and Coin fields are zeroed to match C# UserProtocolProjection.
+func ToProtocolUser(p *model.UserProfile, _ []model.AssetWallet) *protocol.User {
 	circleID := ""
 	if p.CircleID != nil {
 		circleID = fmt.Sprintf("%d", *p.CircleID)
@@ -1449,9 +1440,9 @@ func ToProtocolUser(p *model.UserProfile, wallets []model.AssetWallet) *protocol
 		CurrentRankPoint:               int32(p.CurrentRankPoint),
 		CurrentStamina:                 p.CurrentStamina,
 		MaxStaminaRestoredAt:           accountJSTWireTime(p.MaxStaminaRestoredAt),
-		PaidJewel:                      paidJewel,
-		FreeJewel:                      freeJewel,
-		Coin:                           coin,
+		PaidJewel:                      0,
+		FreeJewel:                      0,
+		Coin:                           0,
 		PlayerRankLimit:                p.PlayerRankLimit,
 		StaminaRecoverTimesWithJewel:   p.StaminaRecoverTimesWithJewel,
 		CircleUsageRestrictionsEndTime: circleRestrictEnd,

@@ -4476,23 +4476,6 @@ func (c *Container) readCircleTheaterStaminaUser(
 			)
 		}
 	}
-	var wallets []model.AssetWallet
-	if err := db.WithContext(ctx).
-		Where("user_id = ? AND currency_master_id = 0 AND currency_type IN (?, ?)",
-			userID, currencyTypeJewel, currencyTypeCoin).
-		Find(&wallets).Error; err != nil {
-		return nil, err
-	}
-	var paidJewel, freeJewel, coin int32
-	for _, wallet := range wallets {
-		switch wallet.CurrencyType {
-		case currencyTypeJewel:
-			paidJewel += int32(wallet.PaidAmount)
-			freeJewel += int32(wallet.FreeAmount)
-		case currencyTypeCoin:
-			coin += int32(wallet.PaidAmount + wallet.FreeAmount)
-		}
-	}
 	circleID := ""
 	if row.CircleID != nil {
 		circleID = strconv.FormatInt(*row.CircleID, 10)
@@ -4503,9 +4486,9 @@ func (c *Container) readCircleTheaterStaminaUser(
 		CurrentRankPoint:               int32(row.CurrentRankPoint),
 		CurrentStamina:                 currentStamina,
 		MaxStaminaRestoredAt:           socialJSTWireTimeFromMs(maxRestoredAt),
-		PaidJewel:                      paidJewel,
-		FreeJewel:                      freeJewel,
-		Coin:                           coin,
+		PaidJewel:                      0,
+		FreeJewel:                      0,
+		Coin:                           0,
 		PlayerRankLimit:                row.PlayerRankLimit,
 		StaminaRecoverTimesWithJewel:   row.StaminaRecoverTimesWithJewel,
 		CircleUsageRestrictionsEndTime: socialJSTWireTimeValue(row.CircleUsageRestrictionsEndAt),

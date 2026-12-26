@@ -44,10 +44,20 @@ func NewUserDataService(c *Container) *UserDataService {
 
 // BuildMasterDataManifest returns the current MasterData manifest.
 func (s *UserDataService) BuildMasterDataManifest() *protocol.MasterDataManifest {
+	uri := "mastermemory.db"
+	version := "1.0.0-oss"
+	if s != nil && s.c != nil {
+		if s.c.Config.MasterData.URI != "" {
+			uri = s.c.Config.MasterData.URI
+		}
+		if s.c.Config.MasterData.Version != "" {
+			version = s.c.Config.MasterData.Version
+		}
+	}
 	return &protocol.MasterDataManifest{
-		Uri:              "mastermemory.db",
+		Uri:              uri,
 		SasToken:         "",
-		Version:          "1.0.0-oss",
+		Version:          version,
 		PublishTimestamp: s.c.Clock.NowUTC().UnixMilli(),
 	}
 }

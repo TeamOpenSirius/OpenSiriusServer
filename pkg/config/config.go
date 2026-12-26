@@ -13,6 +13,7 @@ type Config struct {
 	Server     ServerConfig     `yaml:"server"`
 	Database   DatabaseConfig   `yaml:"database"`
 	MasterData MasterDataConfig `yaml:"masterdata"`
+	Episodes   EpisodesConfig   `yaml:"episodes"`
 	Log        LogConfig        `yaml:"log"`
 }
 
@@ -28,6 +29,12 @@ type DatabaseConfig struct {
 
 type MasterDataConfig struct {
 	FilePath string `yaml:"file_path"`
+	Version  string `yaml:"version"`
+	URI      string `yaml:"uri"`
+}
+
+type EpisodesConfig struct {
+	IndexPath string `yaml:"index_path"`
 }
 
 type LogConfig struct {
