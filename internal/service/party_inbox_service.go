@@ -676,6 +676,13 @@ func (s *PartyInboxService) CopyParty(ctx context.Context, accountID int64, srcO
 	if srcOrder == destOrder {
 		return nil, piReject("same_party", 400)
 	}
+	// C# provisions default characters and 12 normal parties (orders 0..11) at
+	// account registration; ensure Go's deferred initialization has run first.
+	if s.c != nil {
+		if err := NewUserDataService(s.c).EnsureInitialized(ctx, accountID); err != nil {
+			return nil, err
+		}
+	}
 	var out PartyInboxResult[*protocol.BooleanResult]
 	err := s.withRetrySerializableTx(ctx, func(tx *gorm.DB) error {
 		first, second := srcOrder, destOrder
@@ -1412,6 +1419,13 @@ func (s *PartyInboxService) TripleCastChangeName(ctx context.Context, accountID 
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, piReject("invalid_name", 400)
+	}
+	// TripleCastPartyInitializer needs owned characters; C# accounts receive the
+	// default character roster at registration.
+	if s.c != nil {
+		if err := NewUserDataService(s.c).EnsureInitialized(ctx, accountID); err != nil {
+			return nil, err
+		}
 	}
 	var out PartyInboxResult[*protocol.BooleanResult]
 	err := s.withRetrySerializableTx(ctx, func(tx *gorm.DB) error {
@@ -3403,13 +3417,18 @@ func (s *PartyInboxService) AddFavoriteStamp(ctx context.Context, accountID, sta
 			accountID, stampID, nextOrdinal, now).Error; err != nil {
 			return err
 		}
+		mUpdates, mEffects, err := s.reconcileStampMissions(ctx, tx, accountID, now)
+		if err != nil {
+			return err
+		}
 		stamp, err := s.readStampState(ctx, tx, accountID)
 		if err != nil {
 			return err
 		}
 		out = PartyInboxResult[*protocol.BooleanResult]{
 			Payload: &protocol.BooleanResult{IsSuccess: true},
-			Updates: []protocol.IDataObjectUnion{{Value: stamp}},
+			Updates: append([]protocol.IDataObjectUnion{{Value: stamp}}, mUpdates...),
+			Effects: mEffects,
 		}
 		return nil
 	})
@@ -3436,13 +3455,18 @@ func (s *PartyInboxService) RemoveFavoriteStamp(ctx context.Context, accountID, 
 		if err := s.normalizeStampOrdinals(ctx, tx, accountID, rows, s.nowMs()); err != nil {
 			return err
 		}
+		mUpdates, mEffects, err := s.reconcileStampMissions(ctx, tx, accountID, s.nowMs())
+		if err != nil {
+			return err
+		}
 		stamp, err := s.readStampState(ctx, tx, accountID)
 		if err != nil {
 			return err
 		}
 		out = PartyInboxResult[*protocol.BooleanResult]{
 			Payload: &protocol.BooleanResult{IsSuccess: true},
-			Updates: []protocol.IDataObjectUnion{{Value: stamp}},
+			Updates: append([]protocol.IDataObjectUnion{{Value: stamp}}, mUpdates...),
+			Effects: mEffects,
 		}
 		return nil
 	})
@@ -3537,13 +3561,18 @@ func (s *PartyInboxService) SortFavoriteStamps(ctx context.Context, accountID in
 				return err
 			}
 		}
+		mUpdates, mEffects, err := s.reconcileStampMissions(ctx, tx, accountID, now)
+		if err != nil {
+			return err
+		}
 		stamp, err := s.readStampState(ctx, tx, accountID)
 		if err != nil {
 			return err
 		}
 		out = PartyInboxResult[*protocol.BooleanResult]{
 			Payload: &protocol.BooleanResult{IsSuccess: true},
-			Updates: []protocol.IDataObjectUnion{{Value: stamp}},
+			Updates: append([]protocol.IDataObjectUnion{{Value: stamp}}, mUpdates...),
+			Effects: mEffects,
 		}
 		return nil
 	})
@@ -3551,6 +3580,212 @@ func (s *PartyInboxService) SortFavoriteStamps(ctx context.Context, accountID in
 		return nil, err
 	}
 	return &out, nil
+}
+
+// reconcileStampMissions mirrors PossessionFavoriteService's
+// ReconcileBeginnerAsync(BeginnerMissionArea.Stamps) plus C#'s
+// MissionResponseSynchronizationFilter merge. C# tracks every existing permanent
+// mission row in 1..42 during reconciliation and merges those committed rows
+// into the response alongside MissionCleared notifications for new completions.
+func (s *PartyInboxService) reconcileStampMissions(ctx context.Context, tx *gorm.DB, accountID, nowMs int64) ([]protocol.IDataObjectUnion, []any, error) {
+	emSvc := NewEventsMissionsService(s.c)
+	md := s.masterDB()
+	masters := make(map[int64]bool, 42)
+	now := time.UnixMilli(nowMs)
+	if md != nil && md.MissionMaster != nil {
+		for _, m := range md.MissionMaster.All() {
+			if m.MissionCategory == protocol.MissionCategories_Beginner && m.Id >= 1 && m.Id <= 42 && emMissionIsActive(m, now) {
+				masters[m.Id] = true
+			}
+		}
+	}
+	if len(masters) == 0 {
+		return nil, nil, nil
+	}
+
+	// Pre-existing permanent rows 1..42 tracked by BeginnerMissionProgress.cs.
+	var existingIDs []int64
+	if err := tx.WithContext(ctx).Raw(`
+		SELECT mission_master_id FROM mission_progress
+		WHERE user_id = ? AND period_key = 'permanent' AND mission_master_id >= 1 AND mission_master_id <= 42`,
+		accountID).Scan(&existingIDs).Error; err != nil {
+		return nil, nil, err
+	}
+	touched := make(map[int64]bool, len(existingIDs)+8)
+	for _, id := range existingIDs {
+		touched[id] = true
+	}
+
+	pendingCleared := make(map[int64]int64)
+	upsertOne := func(id, value int64, setAtLeast, replaceValue bool) error {
+		if !masters[id] {
+			return nil
+		}
+		m, ok := emSvc.findMissionMaster(id)
+		if !ok {
+			return nil
+		}
+		stages := emSortedStages(m)
+		if len(stages) == 0 {
+			return nil
+		}
+		periodKey := emMissionPeriodKey(*m, now)
+		var rows []emMissionRow
+		if err := tx.WithContext(ctx).Raw(
+			`SELECT user_id, mission_master_id, period_key, progress, target, status,
+			        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
+			 FROM mission_progress WHERE user_id = ? AND mission_master_id = ? AND period_key = ? FOR UPDATE`,
+			accountID, id, periodKey,
+		).Scan(&rows).Error; err != nil {
+			return err
+		}
+		wasCleared := false
+		if len(rows) > 0 {
+			wasCleared = rows[0].Status >= emStatusCleared || rows[0].ClaimedAt != nil
+		}
+		if err := emSvc.emUpsertMissionProgress(ctx, tx, accountID, id, value, setAtLeast, replaceValue, nowMs); err != nil {
+			return err
+		}
+		touched[id] = true
+		var after []emMissionRow
+		if err := tx.WithContext(ctx).Raw(
+			`SELECT user_id, mission_master_id, period_key, progress, target, status,
+			        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
+			 FROM mission_progress WHERE user_id = ? AND mission_master_id = ? AND period_key = ?`,
+			accountID, id, periodKey,
+		).Scan(&after).Error; err != nil {
+			return err
+		}
+		if !wasCleared && len(after) > 0 {
+			r := &after[0]
+			if r.Status >= emStatusCleared || r.ClaimedAt != nil {
+				pendingCleared[id] = r.CurrentStageMasterID
+			}
+		}
+		return nil
+	}
+
+	var stampCount int64
+	if err := tx.WithContext(ctx).Raw(`SELECT COUNT(*) FROM favorite_stamps WHERE user_id = ?`, accountID).Scan(&stampCount).Error; err != nil {
+		return nil, nil, err
+	}
+	metric21 := int64(0)
+	if stampCount > 0 {
+		metric21 = 1
+	}
+	if err := upsertOne(21, metric21, true, false); err != nil {
+		return nil, nil, err
+	}
+
+	type completedRow struct {
+		MissionMasterID      int64  `gorm:"column:mission_master_id"`
+		Progress             int64  `gorm:"column:progress"`
+		Status               int32  `gorm:"column:status"`
+		ClaimedAt            *int64 `gorm:"column:claimed_at"`
+		CurrentStageMasterID int64  `gorm:"column:current_stage_master_id"`
+	}
+	var completedRows []completedRow
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT mission_master_id, progress, status, claimed_at, current_stage_master_id FROM mission_progress
+		 WHERE user_id = ? AND period_key = 'permanent' AND mission_master_id >= 1 AND mission_master_id <= 42`,
+		accountID,
+	).Scan(&completedRows).Error; err != nil {
+		return nil, nil, err
+	}
+	completedSet := make(map[int64]bool)
+	for _, r := range completedRows {
+		done := r.ClaimedAt != nil
+		if m, ok := emSvc.findMissionMaster(r.MissionMasterID); ok {
+			stages := emSortedStages(m)
+			if idx := emFindStageIndex(stages, r.CurrentStageMasterID); idx >= 0 {
+				done = done || (r.Status >= emStatusCleared && stages[idx].StageGoalValue > 0 && r.Progress >= stages[idx].StageGoalValue)
+			}
+		}
+		if done {
+			completedSet[r.MissionMasterID] = true
+		}
+	}
+	for _, id := range []int64{6, 12, 18, 24, 30, 36, 42} {
+		if !masters[id] {
+			continue
+		}
+		var count int64
+		for cid := range completedSet {
+			if id == 42 {
+				if cid <= 41 {
+					count++
+				}
+			} else if cid >= id-5 && cid < id {
+				count++
+			}
+		}
+		if err := upsertOne(id, count, true, true); err != nil {
+			return nil, nil, err
+		}
+		m, ok := emSvc.findMissionMaster(id)
+		if ok {
+			stages := emSortedStages(m)
+			if len(stages) > 0 && count < stages[0].StageGoalValue {
+				delete(completedSet, id)
+			} else {
+				completedSet[id] = true
+			}
+		}
+	}
+
+	touchedIDs := make([]int64, 0, len(touched))
+	for id := range touched {
+		touchedIDs = append(touchedIDs, id)
+	}
+	sort.Slice(touchedIDs, func(i, j int) bool { return touchedIDs[i] < touchedIDs[j] })
+	var finalRows []emMissionRow
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT user_id, mission_master_id, period_key, progress, target, status,
+		        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
+		 FROM mission_progress WHERE user_id = ? AND mission_master_id IN ?`,
+		accountID, touchedIDs,
+	).Scan(&finalRows).Error; err != nil {
+		return nil, nil, err
+	}
+	updates := make([]protocol.IDataObjectUnion, 0, len(finalRows))
+	effects := make([]any, 0)
+	for i := range finalRows {
+		r := &finalRows[i]
+		m, ok := emSvc.findMissionMaster(r.MissionMasterID)
+		if !ok || r.PeriodKey != emMissionPeriodKey(*m, now) || r.ProtocolObjectID <= 0 {
+			continue
+		}
+		stageIdx := -1
+		for j, st := range m.Stages {
+			if st != nil && st.Id == r.CurrentStageMasterID {
+				stageIdx = j
+				break
+			}
+		}
+		if stageIdx < 0 {
+			continue
+		}
+		stageGoal := m.Stages[stageIdx].StageGoalValue
+		isCleared := r.ClaimedAt != nil || (stageGoal > 0 && r.Progress >= stageGoal)
+		isRewardReceived := r.ClaimedAt != nil
+		updates = append(updates, protocol.IDataObjectUnion{Value: &protocol.Mission{
+			Id:                          r.ProtocolObjectID,
+			IsCleared:                   isCleared,
+			IsRewardReceived:            isRewardReceived,
+			MissionCurrentCount:         r.Progress,
+			MissionMasterId:             r.MissionMasterID,
+			CurrentMissionStageMasterId: r.CurrentStageMasterID,
+		}})
+		if isCleared && !isRewardReceived {
+			if stg, found := pendingCleared[r.MissionMasterID]; found && stg == r.CurrentStageMasterID {
+				effects = append(effects, protocol.INotificationObjectUnion{Key: 0, Value: &protocol.MissionCleared{
+					MissionMasterId:      r.MissionMasterID,
+					MissionStageMasterId: r.CurrentStageMasterID,
+				}})
+			}
+		}
+	}
+	return updates, effects, nil
 }
 
 // --- Inboxes & Reward Granting ---

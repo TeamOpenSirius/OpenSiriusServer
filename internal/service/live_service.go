@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
@@ -387,8 +388,47 @@ func (s *LiveService) SelectMusicCourseRandomMusic(musicCourseMasterID int64) (*
 	if musicCourseMasterID <= 0 {
 		return nil, ErrLiveInvalidArgument
 	}
+	md := s.masterDB()
+	if md == nil || md.MusicCourseMaster == nil {
+		return nil, ErrLiveNotFound
+	}
+	course, ok := md.MusicCourseMaster.Find(musicCourseMasterID)
+	if !ok {
+		return nil, ErrLiveNotFound
+	}
+	groups := make(map[int32][]int64)
+	order := make([]int32, 0)
+	for _, detail := range course.Details {
+		if detail == nil || detail.LiveMasterId == nil || *detail.LiveMasterId <= 0 || detail.SetListNumber < 0 {
+			continue
+		}
+		if _, seen := groups[detail.SetListNumber]; !seen {
+			order = append(order, detail.SetListNumber)
+		}
+		groups[detail.SetListNumber] = append(groups[detail.SetListNumber], *detail.LiveMasterId)
+	}
+	if len(groups) == 0 {
+		return nil, ErrLiveConflict
+	}
+	sort.Slice(order, func(i, j int) bool { return order[i] < order[j] })
+	details := make([]*protocol.MusicCourseRandomSelectResultDetail, 0, len(order))
+	for _, setListNumber := range order {
+		pool := groups[setListNumber]
+		chosen := pool[0]
+		if len(pool) > 1 {
+			var raw [4]byte
+			if _, err := rand.Read(raw[:]); err == nil {
+				n := uint32(raw[0])<<24 | uint32(raw[1])<<16 | uint32(raw[2])<<8 | uint32(raw[3])
+				chosen = pool[int(n)%len(pool)]
+			}
+		}
+		details = append(details, &protocol.MusicCourseRandomSelectResultDetail{
+			SetListNumber: setListNumber,
+			LiveMasterId:  chosen,
+		})
+	}
 	return &protocol.MusicCourseRandomSelectResult{
-		Details: []*protocol.MusicCourseRandomSelectResultDetail{},
+		Details: details,
 	}, nil
 }
 

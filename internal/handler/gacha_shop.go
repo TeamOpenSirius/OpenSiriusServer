@@ -299,18 +299,28 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 	// ---- ShopsController (api/Shops) ----
 	s := r.Group("/api/Shops", reqAuth)
 	s.POST("/ExchangeMusicScore/:mLiveId", func(c *gin.Context) {
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
 		id, err := strconv.ParseInt(c.Param("mLiveId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid mLiveId")
+			writeBooleanFailure(c, http.StatusBadRequest)
 			return
 		}
 		if q := c.Query("mLiveId"); q != "" {
-			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
-				WriteFault(c, http.StatusBadRequest, 400, "mismatched mLiveId")
+			qid, qerr := strconv.ParseInt(q, 10, 64)
+			if qerr != nil || qid != id {
+				writeBooleanFailure(c, http.StatusBadRequest)
 				return
 			}
 		}
-		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
+		updates, status, err := svc.ExchangeMusicScore(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeBooleanFailure(c, status)
+			return
+		}
+		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, updates, []any{}, []any{})
 	})
 
 	s.POST("/ExchangeShopThings", func(c *gin.Context) {
@@ -333,12 +343,24 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 
 	s.POST("/ExchangePermanentMarketThing/:permanentMarketThingMasterId", func(c *gin.Context) {
 		mid, err := strconv.ParseInt(c.Param("permanentMarketThingMasterId"), 10, 64)
-		qty, qerr := strconv.Atoi(c.Query("quantity"))
-		if err != nil || qerr != nil || mid <= 0 || qty <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid parameters")
+		if err != nil || mid <= 0 {
+			writeGachaShopResult(c, http.StatusBadRequest, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{}, false, false)
 			return
 		}
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		if q := c.Query("permanentMarketThingMasterId"); q != "" {
+			qid, qerr := strconv.ParseInt(q, 10, 64)
+			if qerr != nil || qid <= 0 || qid != mid {
+				writeGachaShopResult(c, http.StatusBadRequest, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{}, false, false)
+				return
+			}
+		}
+		qty, qerr := strconv.Atoi(c.Query("quantity"))
+		if qerr != nil || qty <= 0 {
+			writeGachaShopResult(c, http.StatusBadRequest, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{}, false, false)
+			return
+		}
+		_ = qty
+		writeGachaShopResult(c, http.StatusBadRequest, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{}, false, false)
 	})
 
 	s.POST("/ExchangeMarketThings", func(c *gin.Context) {
@@ -412,12 +434,30 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 	})
 
 	s.POST("/Purchase", func(c *gin.Context) {
-		payload, err := apiwire.ReadRequest[protocol.PurchaseItemPayload](c)
-		if err != nil || payload.MJewelShopItemId <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+		p, ok := MustPrincipal(c)
+		if !ok {
 			return
 		}
-		WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		payload, err := apiwire.ReadRequest[protocol.PurchaseItemPayload](c)
+		if err != nil || payload.MJewelShopItemId <= 0 {
+			writeGachaShopResult(c, http.StatusBadRequest, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{}, false, false)
+			return
+		}
+		received, updates, err := svc.PurchaseShopItemWithUpdates(c.Request.Context(), p.AccountID, payload.MJewelShopItemId)
+		if err != nil {
+			status := http.StatusBadRequest
+			var rejected *service.ShopRejectedError
+			if errors.As(err, &rejected) {
+				if rejected.Reason == "shop_item_not_found" {
+					status = http.StatusNotFound
+				}
+			} else {
+				status = http.StatusInternalServerError
+			}
+			writeGachaShopResult(c, status, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{}, false, false)
+			return
+		}
+		WriteOK(c, received, updates, []any{}, []any{})
 	})
 
 	s.POST("/ExchangeMusic/:routeMusicMasterId", func(c *gin.Context) {

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ const (
 	rouletteMaxRollCount          = int32(1000)
 	shopTypeJewel                 = int32(1)
 	itemTypeThing                 = int32(protocol.ThingTypes_Item)
+	musicScoreUnlockItemMasterID  = int64(130001)
+	musicScoreUnlockCost          = int64(1)
 )
 
 // GachaRejectedError reports a business-rule rejection for gacha endpoints.
@@ -1174,34 +1177,41 @@ func (c *Container) GetOrRefreshMarket(
 
 // PurchaseShopItem buys one JewelShop item with a real wallet deduction and grant.
 func (c *Container) PurchaseShopItem(ctx context.Context, userID, jewelShopItemMasterID int64) ([]*protocol.ReceivedThing, error) {
+	received, _, err := c.PurchaseShopItemWithUpdates(ctx, userID, jewelShopItemMasterID)
+	return received, err
+}
+
+// PurchaseShopItemWithUpdates buys one JewelShop item and returns protocol updates matching C#.
+func (c *Container) PurchaseShopItemWithUpdates(ctx context.Context, userID, jewelShopItemMasterID int64) ([]*protocol.ReceivedThing, []protocol.IDataObjectUnion, error) {
 	if userID <= 0 {
-		return nil, &ShopRejectedError{Reason: "invalid_user_id", StatusCode: 400}
+		return nil, nil, &ShopRejectedError{Reason: "invalid_user_id", StatusCode: 400}
 	}
 	if jewelShopItemMasterID <= 0 {
-		return nil, &ShopRejectedError{Reason: "invalid_shop_item", StatusCode: 400}
+		return nil, nil, &ShopRejectedError{Reason: "invalid_shop_item", StatusCode: 400}
 	}
 	md := c.MasterData.Current()
 	definition, err := resolveShopPurchaseDefinition(md, jewelShopItemMasterID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	nowTime := c.gachaShopNowUTC()
 	nowMs := nowTime.UnixMilli()
 	if err := validateShopPurchaseAvailability(definition.Master, nowTime); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := c.validateShopPurchaseUnlock(ctx, userID, definition.Master); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	period, err := resolveShopPurchasePeriod(definition.ReplaceType, nowTime)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	received := make([]*protocol.ReceivedThing, 0, len(definition.Lineup))
 	for _, reward := range definition.Lineup {
 		received = append(received, shopLineupReceivedThing(reward.Type, reward.MasterID, reward.Quantity))
 	}
+	var updates []protocol.IDataObjectUnion
 	err = c.WithTx(ctx, func(tx *gorm.DB) error {
 		state, err := c.ensureUserJewelShopState(ctx, tx, userID, definition, period, nowMs)
 		if err != nil {
@@ -1249,6 +1259,7 @@ func (c *Container) PurchaseShopItem(ctx context.Context, userID, jewelShopItemM
 		}
 
 		newCount := state.PurchaseCount + 1
+		newTotalCount := state.TotalPurchaseCount + 1
 		if err := tx.WithContext(ctx).Model(&userJewelShopStateRecord{}).
 			Where("user_id = ? AND jewel_shop_item_master_id = ?", userID, definition.Master.Id).
 			Updates(map[string]any{
@@ -1290,6 +1301,46 @@ func (c *Container) PurchaseShopItem(ctx context.Context, userID, jewelShopItemM
 			return err
 		}
 
+		currency, err := readShopCurrencyUpdate(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		var rePurchaseDate *time.Time
+		if period.RepurchaseAt != nil {
+			t := time.UnixMilli(*period.RepurchaseAt).UTC()
+			rePurchaseDate = &t
+		}
+		currentCount := newCount
+		if state.CurrentPeriodKey != period.PeriodKey {
+			currentCount = 0
+		}
+		shopUpdate := protocol.IDataObjectUnion{
+			Key: 108,
+			Value: &protocol.JewelShop{
+				Id:                    state.ProtocolObjectID,
+				JewelShopItemMasterId: definition.Master.Id,
+				PurchaseCount:         currentCount,
+				TotalPurchaseCount:    newTotalCount,
+				RePurchaseDate:        rePurchaseDate,
+			},
+		}
+		affectsCurrency := definition.PurchaseType == protocol.ShopPurchaseTypes_Paid ||
+			definition.PurchaseType == protocol.ShopPurchaseTypes_FreeJewel ||
+			definition.PurchaseType == protocol.ShopPurchaseTypes_Money
+		if !affectsCurrency {
+			for _, reward := range definition.Lineup {
+				if reward.Type == protocol.ThingTypes_Jewel || reward.Type == protocol.ThingTypes_Coin {
+					affectsCurrency = true
+					break
+				}
+			}
+		}
+		updates = make([]protocol.IDataObjectUnion, 0, 2)
+		if affectsCurrency {
+			updates = append(updates, currency)
+		}
+		updates = append(updates, shopUpdate)
+
 		operationID := fmt.Sprintf("shop:%d:%d:%s", userID, definition.Master.Id, randomHex(16))
 		var priceType *int32
 		zero := int64(0)
@@ -1321,9 +1372,35 @@ func (c *Container) PurchaseShopItem(ctx context.Context, userID, jewelShopItemM
 		}).Error
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return received, nil
+	return received, updates, nil
+}
+
+func readShopCurrencyUpdate(ctx context.Context, tx *gorm.DB, userID int64) (protocol.IDataObjectUnion, error) {
+	var profileID int64
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT protocol_object_id FROM user_profiles WHERE user_id = ? LIMIT 1`, userID,
+	).Scan(&profileID).Error; err != nil {
+		return protocol.IDataObjectUnion{}, err
+	}
+	var wallets []model.AssetWallet
+	if err := tx.WithContext(ctx).
+		Where("user_id = ? AND currency_master_id = 0", userID).
+		Find(&wallets).Error; err != nil {
+		return protocol.IDataObjectUnion{}, err
+	}
+	currency := &protocol.Currency{Id: profileID}
+	for _, w := range wallets {
+		switch w.CurrencyType {
+		case currencyTypeJewel:
+			currency.FreeJewel = int32(w.FreeAmount)
+			currency.PaidJewel = int32(w.PaidAmount)
+		case currencyTypeCoin:
+			currency.Coin = int32(w.FreeAmount)
+		}
+	}
+	return protocol.IDataObjectUnion{Key: 128, Value: currency}, nil
 }
 
 // PurchaseShop is a payload-shaped compatibility wrapper for PurchaseShopItem.
@@ -1667,6 +1744,179 @@ func (c *Container) GetEpisodeDetails(ctx context.Context, episodeMasterID int64
 		}
 	}
 	return &protocol.EpisodeResult{}, nil
+}
+
+// ExchangeMusicScore unlocks an Olivier chart using a music score unlock item.
+func (c *Container) ExchangeMusicScore(ctx context.Context, userID, liveMasterID int64) ([]protocol.IDataObjectUnion, int, error) {
+	if userID <= 0 || liveMasterID <= 0 {
+		return nil, http.StatusBadRequest, &ShopRejectedError{Reason: "invalid_live", StatusCode: 400}
+	}
+	md := c.MasterData.Current()
+	if md == nil || md.LiveMaster == nil {
+		return nil, http.StatusBadRequest, &ShopRejectedError{Reason: "master_not_found", StatusCode: 400}
+	}
+	live, ok := md.LiveMaster.Find(liveMasterID)
+	if !ok {
+		return nil, http.StatusBadRequest, &ShopRejectedError{Reason: "master_not_found", StatusCode: 400}
+	}
+	if live.Difficulty != protocol.MusicDifficulties_Olivier || live.MusicMasterId <= 0 || live.Level <= 0 {
+		return nil, http.StatusBadRequest, &ShopRejectedError{Reason: "not_olivier", StatusCode: 400}
+	}
+
+	nowMs := c.gachaShopNowUTC().UnixMilli()
+	var updates []protocol.IDataObjectUnion
+	err := c.WithTx(ctx, func(tx *gorm.DB) error {
+		var existing struct {
+			ProtocolObjectID     int64 `gorm:"column:protocol_object_id"`
+			OlivierReleaseStatus int32 `gorm:"column:olivier_release_status"`
+			StellaReleased       bool  `gorm:"column:stella_released"`
+			VocalVersion         int32 `gorm:"column:vocal_version"`
+		}
+		rowErr := tx.WithContext(ctx).Raw(`
+			SELECT protocol_object_id, olivier_release_status, stella_released, vocal_version
+			FROM music_states WHERE user_id = ? AND music_master_id = ? LIMIT 1
+		`, userID, live.MusicMasterId).Scan(&existing).Error
+		if rowErr != nil {
+			return rowErr
+		}
+		replayed := existing.OlivierReleaseStatus == int32(protocol.OlivierReleaseStatuses_Released)
+		if !replayed {
+			highestLevel, err := resolveHighestPurchasableOlivierLevel(ctx, tx, md, userID)
+			if err != nil {
+				return err
+			}
+			if int64(live.Level) > highestLevel {
+				return &ShopRejectedError{Reason: "score_not_purchasable", StatusCode: 400}
+			}
+			res := tx.WithContext(ctx).Exec(`
+				UPDATE asset_item_stacks SET quantity = quantity - ?, updated_at = ?, revision = revision + 1
+				WHERE user_id = ? AND item_type = ? AND item_master_id = ? AND quantity >= ?
+			`, musicScoreUnlockCost, nowMs, userID, itemTypeThing, musicScoreUnlockItemMasterID, musicScoreUnlockCost)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 1 {
+				return &ShopRejectedError{Reason: "not_enough_thing", StatusCode: 400}
+			}
+		}
+
+		protocolObjectID := existing.ProtocolObjectID
+		if protocolObjectID <= 0 {
+			if err := tx.WithContext(ctx).Raw(
+				"SELECT nextval('protocol_object_id_sequence')",
+			).Scan(&protocolObjectID).Error; err != nil {
+				return err
+			}
+		}
+		vocalVersion := existing.VocalVersion
+		if vocalVersion <= 0 {
+			vocalVersion = 1
+		}
+		if err := tx.WithContext(ctx).Exec(`
+			INSERT INTO music_states (
+				user_id, music_master_id, protocol_object_id, unlocked,
+				stella_released, olivier_release_status, vocal_version,
+				updated_at, revision
+			) VALUES (?, ?, ?, true, true, ?, ?, ?, 1)
+			ON CONFLICT (user_id, music_master_id) DO UPDATE SET
+				unlocked = true,
+				stella_released = true,
+				olivier_release_status = EXCLUDED.olivier_release_status,
+				updated_at = EXCLUDED.updated_at,
+				revision = music_states.revision + CASE WHEN music_states.protocol_object_id > 0 THEN 1 ELSE 0 END
+		`, userID, live.MusicMasterId, protocolObjectID,
+			int32(protocol.OlivierReleaseStatuses_Released), vocalVersion, nowMs).Error; err != nil {
+			return err
+		}
+
+		var stock int64
+		if err := tx.WithContext(ctx).Raw(`
+			SELECT COALESCE(quantity, 0) FROM asset_item_stacks
+			WHERE user_id = ? AND item_type = ? AND item_master_id = ? LIMIT 1
+		`, userID, itemTypeThing, musicScoreUnlockItemMasterID).Scan(&stock).Error; err != nil {
+			return err
+		}
+		var stellaReleased bool
+		var finalOlivier int32
+		var finalVocal int32
+		if err := tx.WithContext(ctx).Raw(`
+			SELECT stella_released, olivier_release_status, vocal_version
+			FROM music_states WHERE user_id = ? AND music_master_id = ? LIMIT 1
+		`, userID, live.MusicMasterId).Row().Scan(&stellaReleased, &finalOlivier, &finalVocal); err != nil {
+			return err
+		}
+		updates = []protocol.IDataObjectUnion{
+			{Key: 27, Value: &protocol.Item{
+				Id: musicScoreUnlockItemMasterID, ItemMasterId: musicScoreUnlockItemMasterID, Stock: int32(stock),
+			}},
+			{Key: 25, Value: &protocol.Music{
+				Id:                   protocolObjectID,
+				MusicMasterId:        live.MusicMasterId,
+				StellaReleased:       stellaReleased,
+				VocalVersion:         finalVocal,
+				OlivierReleaseStatus: protocol.OlivierReleaseStatuses(finalOlivier),
+				IsPossession:         true,
+			}},
+		}
+		return nil
+	})
+	if err != nil {
+		var rejected *ShopRejectedError
+		if errors.As(err, &rejected) {
+			return nil, http.StatusBadRequest, err
+		}
+		return nil, http.StatusInternalServerError, err
+	}
+	return updates, http.StatusOK, nil
+}
+
+func resolveHighestPurchasableOlivierLevel(ctx context.Context, tx *gorm.DB, md *protocol.MasterDatabase, userID int64) (int64, error) {
+	var clearedLiveIDs []int64
+	if err := tx.WithContext(ctx).Raw(`
+		SELECT live_master_id FROM live_stage_states
+		WHERE user_id = ? AND difficulty = ? AND clear_count > 0
+	`, userID, int32(protocol.MusicDifficulties_Olivier)).Scan(&clearedLiveIDs).Error; err != nil {
+		return 0, err
+	}
+	var eligibleMusicIDs []int64
+	if err := tx.WithContext(ctx).Raw(`
+		SELECT music_master_id FROM music_states
+		WHERE user_id = ? AND olivier_release_status >= ?
+	`, userID, int32(protocol.OlivierReleaseStatuses_Purchasable)).Scan(&eligibleMusicIDs).Error; err != nil {
+		return 0, err
+	}
+	clearedSet := make(map[int64]struct{}, len(clearedLiveIDs))
+	for _, id := range clearedLiveIDs {
+		clearedSet[id] = struct{}{}
+	}
+	eligibleSet := make(map[int64]struct{}, len(eligibleMusicIDs))
+	for _, id := range eligibleMusicIDs {
+		eligibleSet[id] = struct{}{}
+	}
+	var highest int64
+	for _, live := range md.LiveMaster.All() {
+		if live.Id <= 0 || live.Level <= 0 || live.Difficulty != protocol.MusicDifficulties_Olivier {
+			continue
+		}
+		_, cleared := clearedSet[live.Id]
+		_, eligible := eligibleSet[live.MusicMasterId]
+		if (cleared || eligible) && int64(live.Level) > highest {
+			highest = int64(live.Level)
+		}
+	}
+	var importedLevel int64
+	if err := tx.WithContext(ctx).Raw(`
+		SELECT COALESCE(olivier_cleared_level, 0) FROM live_achievement_summaries
+		WHERE user_id = ? LIMIT 1
+	`, userID).Scan(&importedLevel).Error; err == nil {
+		if importedLevel > 0 && importedLevel < 100 {
+			importedLevel += 100
+		}
+		if importedLevel > highest {
+			highest = importedLevel
+		}
+	}
+	return highest, nil
 }
 
 // EmptyShopView returns an empty ViewShopResult.
@@ -3555,7 +3805,8 @@ func resolveShopPurchasePeriod(replaceType protocol.ShopReplaceTypes, now time.T
 			RepurchaseAt: &next,
 		}, nil
 	case protocol.ShopReplaceTypes_Monthly:
-		next := date.AddDate(0, 1, 0).Add(5 * time.Hour).UTC().UnixMilli()
+		monthStart := time.Date(date.Year(), date.Month(), 1, 0, 0, 0, 0, core.JST)
+		next := monthStart.AddDate(0, 1, 0).Add(5 * time.Hour).UTC().UnixMilli()
 		return shopPurchasePeriod{
 			PeriodKey:    fmt.Sprintf("monthly:%04d-%02d", date.Year(), int(date.Month())),
 			RepurchaseAt: &next,

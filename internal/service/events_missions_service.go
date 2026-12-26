@@ -227,14 +227,10 @@ func (g *emGrantAccumulator) addReceived(t protocol.ThingTypes, id int64, qty in
 		existing.Quantity += qty
 		return
 	}
-	var idPtr *int64
-	if id > 0 {
-		v := id
-		idPtr = &v
-	}
+	idValue := id
 	g.received[key] = &protocol.ReceivedThing{
 		Type:     t,
-		Id:       idPtr,
+		Id:       &idValue,
 		Quantity: qty,
 	}
 	g.order = append(g.order, key)
@@ -347,12 +343,12 @@ func (s *EventsMissionsService) grantRewards(ctx context.Context, db *gorm.DB, u
 			}
 			acc.currency = true
 		case protocol.ThingTypes_Item:
-			stock, objID, err := s.addStack(ctx, db, userID, int32(protocol.ThingTypes_Item), r.MasterID, int64(r.Quantity))
+			stock, _, err := s.addStack(ctx, db, userID, int32(protocol.ThingTypes_Item), r.MasterID, int64(r.Quantity))
 			if err != nil {
 				return err
 			}
 			acc.updates = append(acc.updates, protocol.IDataObjectUnion{Value: &protocol.Item{
-				Id:           objID,
+				Id:           r.MasterID,
 				ItemMasterId: r.MasterID,
 				Stock:        int32(stock),
 			}})
@@ -2929,14 +2925,16 @@ func (s *EventsMissionsService) topEventRanking(ctx context.Context, eventMaster
 		Points   int64 `gorm:"column:points"`
 	}
 	q := `SELECT s.user_id, a.public_user_id, s.points
-	      FROM event_user_states s JOIN auth_accounts a ON a.id = s.user_id
-	      WHERE s.event_master_id = ?`
+	      FROM event_user_states s
+	      JOIN auth_accounts a ON a.id = s.user_id
+	      JOIN user_profiles p ON p.user_id = s.user_id
+	      WHERE s.event_master_id = ? AND s.points > 0`
 	args := []any{eventMasterID}
 	if eventType != nil {
 		q += ` AND s.event_type = ?`
 		args = append(args, *eventType)
 	}
-	q += ` ORDER BY s.points DESC, s.updated_at ASC LIMIT 100`
+	q += ` ORDER BY s.points DESC, s.updated_at ASC, a.public_user_id ASC LIMIT 100`
 	if err := s.c.DB.WithContext(ctx).Raw(q, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -2984,7 +2982,7 @@ func (s *EventsMissionsService) myEventRanking(ctx context.Context, userID, even
 	var rows []struct {
 		Points int64 `gorm:"column:points"`
 	}
-	q := `SELECT points FROM event_user_states WHERE event_master_id = ?`
+	q := `SELECT points FROM event_user_states WHERE event_master_id = ? AND points > 0`
 	args := []any{eventMasterID}
 	if eventType != nil {
 		q += ` AND event_type = ?`
@@ -2996,10 +2994,14 @@ func (s *EventsMissionsService) myEventRanking(ctx context.Context, userID, even
 	}
 	var myPoints int64
 	var found bool
-	if err := s.c.DB.WithContext(ctx).Raw(
-		`SELECT COALESCE(points, 0) FROM event_user_states WHERE event_master_id = ? AND user_id = ? LIMIT 1`,
-		eventMasterID, userID,
-	).Row().Scan(&myPoints); err == nil {
+	currentQuery := `SELECT COALESCE(points, 0) FROM event_user_states WHERE event_master_id = ? AND user_id = ?`
+	currentArgs := []any{eventMasterID, userID}
+	if eventType != nil {
+		currentQuery += ` AND event_type = ?`
+		currentArgs = append(currentArgs, *eventType)
+	}
+	currentQuery += ` LIMIT 1`
+	if err := s.c.DB.WithContext(ctx).Raw(currentQuery, currentArgs...).Row().Scan(&myPoints); err == nil {
 		found = true
 	}
 	if !found {
@@ -3031,7 +3033,14 @@ func (s *EventsMissionsService) MyStoryEventRanking(ctx context.Context, userID,
 		return nil, err
 	}
 	eventType := emEventTypeStory
-	return s.myEventRanking(ctx, userID, eventMasterID, &eventType)
+	ranking, err := s.myEventRanking(ctx, userID, eventMasterID, &eventType)
+	if err != nil {
+		return nil, err
+	}
+	if ranking == nil {
+		return &protocol.RawRanking{}, nil
+	}
+	return ranking, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -3513,6 +3522,82 @@ func (s *EventsMissionsService) ReadEpisode(ctx context.Context, userID, episode
 				res.Updates = append(res.Updates, mUpdates...)
 				res.Effects = append(res.Effects, mEffects...)
 			}
+			if src.StoryType == protocol.StoryTypes_Main {
+				md := s.c.MasterData.Current()
+				additionalProgress := make(map[int64]int64)
+				if missionOne, ok := s.findMissionMaster(1); ok &&
+					missionOne.MissionCategory == protocol.MissionCategories_Beginner &&
+					emMissionIsActive(*missionOne, now) {
+					var completedInDay, completedBeginner int64
+					if err := tx.Raw(
+						`SELECT COUNT(*) FROM mission_progress
+						 WHERE user_id = ? AND mission_master_id BETWEEN 1 AND 5 AND period_key = 'permanent'
+						   AND (status >= 2 OR claimed_at IS NOT NULL)`,
+						userID,
+					).Scan(&completedInDay).Error; err != nil {
+						return err
+					}
+					if err := tx.Raw(
+						`SELECT COUNT(DISTINCT mission_master_id) FROM mission_progress
+						 WHERE user_id = ? AND mission_master_id BETWEEN 1 AND 41 AND period_key = 'permanent'
+						   AND (status >= 2 OR claimed_at IS NOT NULL)`,
+						userID,
+					).Scan(&completedBeginner).Error; err != nil {
+						return err
+					}
+					additionalProgress[6] = completedInDay
+					additionalProgress[42] = completedBeginner
+				}
+
+				if md != nil && md.StoryMaster != nil {
+					if story, ok := md.StoryMaster.Find(src.StoryMasterID); ok &&
+						story.CompanyMasterId != nil && story.ChapterOrder == 1 {
+						theaterMissionID := int64(0)
+						switch *story.CompanyMasterId {
+						case 1:
+							theaterMissionID = 110
+						case 2:
+							theaterMissionID = 210
+						case 3:
+							theaterMissionID = 310
+						case 4:
+							theaterMissionID = 410
+						}
+						if theaterMissionID > 0 {
+							episodeIDs := make([]int64, 0)
+							if md.EpisodeMaster != nil {
+								for _, episode := range md.EpisodeMaster.All() {
+									if episode.Id > 0 && episode.StoryMasterId == src.StoryMasterID {
+										episodeIDs = append(episodeIDs, episode.Id)
+									}
+								}
+							}
+							var completedEpisodes int64
+							if len(episodeIDs) > 0 {
+								if err := tx.Raw(
+									`SELECT COUNT(*) FROM story_episode_states
+									 WHERE user_id = ? AND episode_master_id IN ? AND status >= 2`,
+									userID, episodeIDs,
+								).Scan(&completedEpisodes).Error; err != nil {
+									return err
+								}
+							}
+							additionalProgress[theaterMissionID] = completedEpisodes
+						}
+					}
+				}
+
+				if len(additionalProgress) > 0 {
+					aUpdates, aEffects, err := s.ReconcileMissionProgress(
+						ctx, tx, userID, additionalProgress, nowMs,
+					)
+					if err != nil {
+						return err
+					}
+					res.Updates = append(res.Updates, aUpdates...)
+					res.Effects = append(res.Effects, aEffects...)
+				}
+			}
 		}
 		return nil
 	})
@@ -3597,6 +3682,9 @@ func (s *EventsMissionsService) ReadComic(ctx context.Context, userID, comicEpis
 	}
 	nowMs := now.UnixMilli()
 	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {
+		res.Updates = append(res.Updates, protocol.IDataObjectUnion{Value: &protocol.Comic{
+			ComicEpisodeMasterId: comicEpisodeMasterID,
+		}})
 		var existing int64
 		if err := tx.Raw(`SELECT count(*) FROM comic_states WHERE user_id = ? AND comic_episode_master_id = ?`, userID, comicEpisodeMasterID).Scan(&existing).Error; err != nil {
 			return err
@@ -3619,7 +3707,6 @@ func (s *EventsMissionsService) ReadComic(ctx context.Context, userID, comicEpis
 			res.Payload = acc.receivedThings()
 			res.Updates = append(res.Updates, acc.updates...)
 		}
-		res.Updates = append(res.Updates, protocol.IDataObjectUnion{Value: &protocol.Comic{ComicEpisodeMasterId: comicEpisodeMasterID}})
 		return nil
 	})
 	if err != nil {

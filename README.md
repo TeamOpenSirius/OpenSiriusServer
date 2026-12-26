@@ -10,7 +10,7 @@ An unofficial open-source Go core server implementation for *World Dai Star: Yum
 OpenSirius Server is a Go-based game server research project intended for protocol analysis, data structure research, backend implementation, and archival compatibility study. It can run standalone (`cmd/server`) or be imported as a Go library (`pkg/...`) by downstream deployments that add proprietary administration, account-migration gates, or platform integrations.
 
 > [!IMPORTANT]
-> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation (currently **296 / 336** automated HTTP differential cases passing across Batches 1–6 — including **100%** on Batch 1 [5/5], Batch 3 [24/24], and Batch 4 [93/93], **30 / 30** `/api/data/user` union tags, and all **229 / 229** `mastermemory.db` tables). All 3 MagicGonion realtime hubs (`ICommonHub`, `ICircleHub`, `IMultiLiveHub`) have completed 1:1 C# parity audits. Stateful gameplay edge cases are being hardened via Batch 6+.
+> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation (currently **310 / 336** automated HTTP differential cases passing across Batches 1–6 — including **100%** on Batch 1 [5/5], Batch 3 [24/24], Batch 4 [93/93], and Batch 5 [77/77], **30 / 30** `/api/data/user` union tags, and all **229 / 229** `mastermemory.db` tables). All 3 MagicGonion realtime hubs (`ICommonHub`, `ICircleHub`, `IMultiLiveHub`) have completed 1:1 C# parity audits.
 
 ## Features
 
@@ -35,7 +35,7 @@ Status legend:
 | Account & Login | `/api/Account/*`, `/api/Login` | `✅` | 15 route bindings; registration, auth, session revocation, takeover, confirmation codes |
 | Data & Home | `/api/data/master`, `/api/data/user`, `/api/Home/*` | `✅` | 43 route bindings; `/api/data/user` matches 30/30 union tags (641/641 objects) |
 | Player & Profile | `/api/Player/*`, `/api/Profiles/Edit` | `✅` | 10 route bindings; tutorial state machine, home preferences, profile validation |
-| Characters & Missions | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `🟡` | 19 route bindings; full upgrade/blossom/board/rank/mission logic |
+| Characters & Missions | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `✅` | 19 route bindings; full upgrade/blossom/board/rank/mission logic |
 | Posters & Accessories | `/api/Posters/*`, `/api/Accessories/*` | `✅` | 11 route bindings; poster limit-break, ability unlock, accessory crafting/selling |
 | Parties & Lessons | `/api/Parties/*`, `/api/Lessons/*` | `✅` | 16 route bindings; party slots/copy/auto-fill, lesson finish & party assignment |
 | Items, Possessions & Inboxes | `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `✅` | 10 route bindings; item consumption, inbox claiming & expiration |
@@ -43,9 +43,9 @@ Status legend:
 | Auditions & Leagues | `/api/Auditions/*`, `/api/Leagues/*` | `✅` | 9 route bindings; audition stages, league seasons & rankings |
 | TripleCast & MultiRooms | `/api/TripleCast/*`, `/api/MultiRooms/*` | `✅` | 23 route bindings; TripleCast schedule/live & MultiRoom lifecycle |
 | Gacha, Shops, FlashSale & Roulette | `/api/Gachas/*`, `/api/Shops/*`, `/api/FlashSale/*`, `/api/Roulettes/*` | `✅` | 28 route bindings; weighted draw/pity/reroll, serializable market refresh, view states |
-| Events & Missions | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `🟡` | 81 route bindings; story/non-story events, rankings, mission reconciliation & reward claiming |
+| Events & Missions | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `✅` | 81 route bindings; story/non-story events, rankings, mission reconciliation & reward claiming |
 | Episodes & Comics | `/api/Episodes/*`, `/api/Comics/*` | `✅` | 5 route bindings; episode details/read/read-all & comic read |
-| Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `🟡` | 65 route bindings; circle CRUD/chat/invitations, friend requests & favorites |
+| Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `✅` | 65 route bindings; circle CRUD/chat/invitations, friend requests & favorites |
 | Photos | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `✅` | 28 route bindings; photo generation, album, favorites, frames & asset serving |
 | Realtime Hubs (MagicGonion) | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `✅` | 31 hub methods backed by `MagicGonion` (1:1 C# parity audit completed; verified against C# `MagicOnion.Client 7.0.6`) |
 

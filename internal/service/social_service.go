@@ -738,6 +738,9 @@ func (c *Container) buildCircleInformation(
 	if err != nil {
 		return nil, err
 	}
+	if ownerCharacterID == 0 && owner.FavoriteCharacterMasterID != nil {
+		ownerCharacterID = *owner.FavoriteCharacterMasterID
+	}
 	if ownerCharacterID == 0 && owner.IconMasterID != nil {
 		ownerCharacterID = *owner.IconMasterID
 	}
@@ -979,7 +982,11 @@ func (c *Container) ListCirclesForUser(
 	userID int64,
 	limit int,
 ) ([]*protocol.CircleInformationResult, error) {
-	return c.queryCircleInformation(ctx, userID, limit, "", "", nil)
+	rows, err := c.queryCircleInformation(ctx, userID, limit, "", "", nil)
+	if err != nil {
+		return nil, err
+	}
+	return markCircleSearchResults(rows), nil
 }
 
 // SearchCircles searches circles by name substring without viewer context.
@@ -1001,7 +1008,11 @@ func (c *Container) SearchCirclesForUser(
 	if trimmed == "" || socialUTF16Length(trimmed) > 64 {
 		return []*protocol.CircleInformationResult{}, nil
 	}
-	return c.queryCircleInformation(ctx, userID, 20, "", trimmed, nil)
+	rows, err := c.queryCircleInformation(ctx, userID, 20, "", trimmed, nil)
+	if err != nil {
+		return nil, err
+	}
+	return markCircleSearchResults(rows), nil
 }
 
 func (c *Container) SearchCirclesByCondition(
@@ -1013,7 +1024,22 @@ func (c *Container) SearchCirclesByCondition(
 	if err != nil {
 		return nil, err
 	}
-	return c.queryCircleInformation(ctx, userID, 20, "", "", criteria)
+	rows, err := c.queryCircleInformation(ctx, userID, 20, "", "", criteria)
+	if err != nil {
+		return nil, err
+	}
+	return markCircleSearchResults(rows), nil
+}
+
+func markCircleSearchResults(
+	results []*protocol.CircleInformationResult,
+) []*protocol.CircleInformationResult {
+	for _, result := range results {
+		if result != nil {
+			result.ResultStatus = protocol.CircleResultStatus_SearchSuccess
+		}
+	}
+	return results
 }
 
 func (c *Container) buildCircleConditionCriteria(
@@ -1494,6 +1520,9 @@ func (c *Container) CreateCircleWithRequestID(
 				return err
 			}
 		}
+		if err := c.reconcileCircleBeginnerMissions(ctx, tx, userID, nowMs); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -1524,6 +1553,251 @@ func (c *Container) CreateCircleWithRequestID(
 		ResultStatus:   protocol.CircleResultStatus_CreateSuccess,
 		CircleHashedId: strconv.FormatInt(createdID, 10),
 	}, nil
+}
+
+// CreateCircleWithRequestIDAndMissionState creates a circle and returns the
+// beginner mission updates/effects that C# merges through the response filter.
+func (c *Container) CreateCircleWithRequestIDAndMissionState(
+	ctx context.Context,
+	userID int64,
+	payload protocol.CirclePayload,
+	requestID string,
+) (
+	*protocol.CreateCircleResult,
+	[]protocol.IDataObjectUnion,
+	[]protocol.INotificationObjectUnion,
+	error,
+) {
+	replayed, err := c.circleCreateRequestAlreadySucceeded(ctx, userID, requestID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	preCleared, err := c.circleBeginnerMissionClearedState(ctx, c.DB, userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	result, err := c.CreateCircleWithRequestID(ctx, userID, payload, requestID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if result == nil || result.ResultStatus != protocol.CircleResultStatus_CreateSuccess || replayed {
+		return result, []protocol.IDataObjectUnion{}, []protocol.INotificationObjectUnion{}, nil
+	}
+	updates, effects, err := c.collectCircleCreateMissionState(
+		ctx, userID, preCleared, c.Clock.NowUTC().UnixMilli(),
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return result, updates, effects, nil
+}
+
+func (c *Container) circleCreateRequestAlreadySucceeded(
+	ctx context.Context,
+	userID int64,
+	requestID string,
+) (bool, error) {
+	trimmed := strings.TrimSpace(requestID)
+	if trimmed == "" {
+		return false, nil
+	}
+	requestDigest := sha256.Sum256([]byte(trimmed))
+	requestKey := fmt.Sprintf(
+		"%d:external:%s",
+		userID,
+		strings.ToUpper(hex.EncodeToString(requestDigest[:])),
+	)
+	var count int64
+	err := c.DB.WithContext(ctx).Raw(`
+		SELECT COUNT(*)
+		FROM sys_idempotency_keys
+		WHERE operation_type = 'circle.create'
+		  AND request_key = ?
+		  AND status = 2
+	`, requestKey).Scan(&count).Error
+	return count > 0, err
+}
+
+func (c *Container) circleBeginnerMissionClearedState(
+	ctx context.Context,
+	db *gorm.DB,
+	userID int64,
+) (map[int64]bool, error) {
+	var rows []struct {
+		MissionMasterID int64  `gorm:"column:mission_master_id"`
+		Status          int32  `gorm:"column:status"`
+		ClaimedAt       *int64 `gorm:"column:claimed_at"`
+	}
+	if err := db.WithContext(ctx).Raw(`
+		SELECT mission_master_id, status, claimed_at
+		FROM mission_progress
+		WHERE user_id = ?
+		  AND period_key = 'permanent'
+		  AND mission_master_id BETWEEN 1 AND 42
+	`, userID).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	cleared := make(map[int64]bool, len(rows))
+	for _, row := range rows {
+		cleared[row.MissionMasterID] = row.Status >= emStatusCleared || row.ClaimedAt != nil
+	}
+	return cleared, nil
+}
+
+func (c *Container) reconcileCircleBeginnerMissions(
+	ctx context.Context,
+	db *gorm.DB,
+	userID int64,
+	nowMs int64,
+) error {
+	em := NewEventsMissionsService(c)
+	now := time.UnixMilli(nowMs)
+	activeMasters := make(map[int64]bool)
+	if md := c.masterDatabase(); md != nil && md.MissionMaster != nil {
+		for _, master := range md.MissionMaster.All() {
+			if master.MissionCategory == protocol.MissionCategories_Beginner &&
+				master.Id >= 1 && master.Id <= 42 &&
+				emMissionIsActive(master, now) {
+				activeMasters[master.Id] = true
+			}
+		}
+	}
+	if len(activeMasters) == 0 {
+		return nil
+	}
+	if activeMasters[38] {
+		if err := em.emUpsertMissionProgress(
+			ctx, db, userID, 38, 1, true, false, nowMs,
+		); err != nil {
+			return err
+		}
+	}
+
+	var rows []emMissionRow
+	if err := db.WithContext(ctx).Raw(`
+		SELECT user_id, mission_master_id, period_key, progress, target, status,
+		       completed_at, claimed_at, current_stage_master_id, protocol_object_id,
+		       updated_at, revision
+		FROM mission_progress
+		WHERE user_id = ?
+		  AND period_key = 'permanent'
+		  AND mission_master_id BETWEEN 1 AND 42
+	`, userID).Scan(&rows).Error; err != nil {
+		return err
+	}
+	completed := make(map[int64]bool, len(rows))
+	for i := range rows {
+		row := &rows[i]
+		if row.ClaimedAt != nil {
+			completed[row.MissionMasterID] = true
+			continue
+		}
+		if !activeMasters[row.MissionMasterID] || row.Status < emStatusCleared {
+			continue
+		}
+		master, ok := em.findMissionMaster(row.MissionMasterID)
+		if !ok {
+			continue
+		}
+		stages := emSortedStages(master)
+		stageIdx := emFindStageIndex(stages, row.CurrentStageMasterID)
+		if stageIdx >= 0 &&
+			stages[stageIdx].StageGoalValue > 0 &&
+			row.Progress >= stages[stageIdx].StageGoalValue {
+			completed[row.MissionMasterID] = true
+		}
+	}
+
+	for _, masterID := range []int64{6, 12, 18, 24, 30, 36, 42} {
+		if !activeMasters[masterID] {
+			continue
+		}
+		var count int64
+		if masterID == 42 {
+			for completedID := range completed {
+				if completedID <= 41 {
+					count++
+				}
+			}
+		} else {
+			for completedID := range completed {
+				if completedID >= masterID-5 && completedID < masterID {
+					count++
+				}
+			}
+		}
+		if err := em.emUpsertMissionProgress(
+			ctx, db, userID, masterID, count, true, true, nowMs,
+		); err != nil {
+			return err
+		}
+		var cleared bool
+		if err := db.WithContext(ctx).Raw(`
+			SELECT (claimed_at IS NOT NULL OR status >= ?)
+			FROM mission_progress
+			WHERE user_id = ?
+			  AND mission_master_id = ?
+			  AND period_key = 'permanent'
+			LIMIT 1
+		`, emStatusCleared, userID, masterID).Scan(&cleared).Error; err != nil {
+			return err
+		}
+		if cleared {
+			completed[masterID] = true
+		} else {
+			delete(completed, masterID)
+		}
+	}
+	return nil
+}
+
+func (c *Container) collectCircleCreateMissionState(
+	ctx context.Context,
+	userID int64,
+	preCleared map[int64]bool,
+	nowMs int64,
+) (
+	[]protocol.IDataObjectUnion,
+	[]protocol.INotificationObjectUnion,
+	error,
+) {
+	em := NewEventsMissionsService(c)
+	var rows []emMissionRow
+	if err := c.DB.WithContext(ctx).Raw(`
+		SELECT user_id, mission_master_id, period_key, progress, target, status,
+		       completed_at, claimed_at, current_stage_master_id, protocol_object_id,
+		       updated_at, revision
+		FROM mission_progress
+		WHERE user_id = ?
+		  AND period_key = 'permanent'
+		  AND mission_master_id BETWEEN 1 AND 42
+	`, userID).Scan(&rows).Error; err != nil {
+		return nil, nil, err
+	}
+	touched := make(map[int64]bool, len(rows))
+	pendingCleared := make(map[int64]int64)
+	for i := range rows {
+		row := &rows[i]
+		touched[row.MissionMasterID] = true
+		if row.ClaimedAt != nil || row.Status < emStatusCleared ||
+			preCleared[row.MissionMasterID] {
+			continue
+		}
+		master, ok := em.findMissionMaster(row.MissionMasterID)
+		if !ok {
+			continue
+		}
+		stages := emSortedStages(master)
+		stageIdx := emFindStageIndex(stages, row.CurrentStageMasterID)
+		if stageIdx < 0 || stages[stageIdx].StageGoalValue <= 0 ||
+			row.Progress < stages[stageIdx].StageGoalValue {
+			continue
+		}
+		pendingCleared[row.MissionMasterID] = row.CurrentStageMasterID
+	}
+	return em.emCollectTouchedMissions(
+		ctx, c.DB, userID, touched, pendingCleared, time.UnixMilli(nowMs),
+	)
 }
 
 func socialOptionalInt64String(value *int64) string {

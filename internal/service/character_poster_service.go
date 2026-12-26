@@ -3214,6 +3214,9 @@ func (s *CharacterPosterService) SetCharacterBaseCostume(
 	ctx context.Context,
 	accountID, baseMasterID, costumeMasterID int64,
 ) (*InventoryResult[*protocol.BooleanResult], error) {
+	if err := NewUserDataService(s.c).EnsureInitialized(ctx, accountID); err != nil {
+		return nil, err
+	}
 	md, err := s.masterData()
 	if err != nil {
 		return nil, err
@@ -4827,6 +4830,9 @@ func (s *CharacterPosterService) ReceiveCharacterMission(
 	accountID, baseMasterID int64,
 	keyMission bool,
 ) (*InventoryResult[*protocol.StarPointResult], error) {
+	if err := NewUserDataService(s.c).EnsureInitialized(ctx, accountID); err != nil {
+		return nil, err
+	}
 	if keyMission {
 		return s.receiveKeyCharacterMission(ctx, accountID, baseMasterID)
 	}
@@ -5072,6 +5078,9 @@ func (s *CharacterPosterService) BulkReceiveCharacterMissions(
 	ctx context.Context,
 	accountID int64,
 ) (*InventoryResult[[]*protocol.CharacterBaseStarPointResult], error) {
+	if err := NewUserDataService(s.c).EnsureInitialized(ctx, accountID); err != nil {
+		return nil, err
+	}
 	var out InventoryResult[[]*protocol.CharacterBaseStarPointResult]
 	var baseIDs []int64
 	if err := s.c.DB.WithContext(ctx).Raw(`
@@ -5144,6 +5153,9 @@ func (s *CharacterPosterService) CheckInitializeMissions(
 	ctx context.Context,
 	accountID int64,
 ) (*InventoryResult[*protocol.BooleanResult], error) {
+	if err := NewUserDataService(s.c).EnsureInitialized(ctx, accountID); err != nil {
+		return nil, err
+	}
 	var out InventoryResult[*protocol.BooleanResult]
 	nowMs := s.nowMs()
 	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {

@@ -115,12 +115,12 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, valid := routeRequiredQueryValid(c, "routeStoryEventMasterId", "mStoryEventId")
 		if !valid {
-			writeCSError(c, http.StatusBadRequest, nil)
+			writeCSError(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
 		res, err := ems.MarkEventTips(c.Request.Context(), p.AccountID, int32(protocol.EventTypes_StoryEvent), id)
 		if err != nil {
-			writeCSError(c, service.EventMissionStatusCode(err), nil)
+			writeCSError(c, service.EventMissionStatusCode(err), &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
 		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
@@ -614,12 +614,12 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, valid := routeRequiredQueryValid(c, "routeEventMasterId", "mEventId")
 		if !valid {
-			writeCSError(c, http.StatusBadRequest, nil)
+			writeCSError(c, http.StatusBadRequest, &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
 		res, err := ems.MarkEventTips(c.Request.Context(), p.AccountID, 29, id)
 		if err != nil {
-			writeCSError(c, service.EventMissionStatusCode(err), nil)
+			writeCSError(c, service.EventMissionStatusCode(err), &protocol.BooleanResult{IsSuccess: false})
 			return
 		}
 		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)

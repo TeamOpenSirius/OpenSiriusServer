@@ -10,7 +10,7 @@
 OpenSirius Server 是一个面向协议分析、数据结构研究、后端实现与归档兼容性研究的游戏服务端项目。既可以独立运行（`cmd/server`），也可以作为 Go 库（`pkg/...`）被下游部署仓库引入，按需挂载专有管理接口、迁移门控或平台集成。
 
 > [!IMPORTANT]
-> 本项目不是官方服务器，也不保证完整复刻官方在线服务。当前 Go 版本正在与旧版 C# 参考服务端进行实时 HTTP 对拍测试（目前已通过 **296 / 336** 条自动化对拍用例，其中 Batch 1 [5/5]、Batch 3 [24/24]、Batch 4 [93/93] 均达成 **100%** 通过，`/api/data/user` 全部 **30 / 30** 种 Union 类型及 641 个初始对象完全一致、`mastermemory.db` 全部 **229 / 229** 张表无损解码），3 个实时 Hub（`ICommonHub` / `ICircleHub` / `IMultiLiveHub`）已完成 1:1 C# 源码级等价核对，目前正在通过 Batch 6+ 持续打磨有状态业务流程。
+> 本项目不是官方服务器，也不保证完整复刻官方在线服务。当前 Go 版本正在与旧版 C# 参考服务端进行实时 HTTP 对拍测试（目前已通过 **310 / 336** 条自动化对拍用例，其中 Batch 1 [5/5]、Batch 3 [24/24]、Batch 4 [93/93]、Batch 5 [77/77] 均达成 **100%** 通过，`/api/data/user` 全部 **30 / 30** 种 Union 类型及 641 个初始对象完全一致、`mastermemory.db` 全部 **229 / 229** 张表无损解码），3 个实时 Hub（`ICommonHub` / `ICircleHub` / `IMultiLiveHub`）已完成 1:1 C# 源码级等价核对。
 
 ## 特性
 
@@ -35,7 +35,7 @@ OpenSirius Server 是一个面向协议分析、数据结构研究、后端实�
 | 账号与登录 | `/api/Account/*`, `/api/Login` | `✅` | 15 条路由；注册、认证、单活会话吊销、引继、验证码 |
 | 用户数据与主页 | `/api/data/master`, `/api/data/user`, `/api/Home/*` | `✅` | 43 条路由；`/api/data/user` 30/30 Union 标签（641/641 对象）完全对齐 |
 | 玩家与资料 | `/api/Player/*`, `/api/Profiles/Edit` | `✅` | 10 条路由；教程状态机、主页偏好、资料编辑校验 |
-| 角色与角色任务 | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `🟡` | 19 条路由；强化、开花、面板、星章与任务逻辑 |
+| 角色与角色任务 | `/api/Characters/*`, `/api/CharacterBases/*`, `/api/CharacterMissions/*` | `✅` | 19 条路由；强化、开花、面板、星章与任务逻辑 |
 | 海报与饰品 | `/api/Posters/*`, `/api/Accessories/*` | `✅` | 11 条路由；海报突破、技能解锁、饰品制作与出售 |
 | 编队与课程 | `/api/Parties/*`, `/api/Lessons/*` | `✅` | 16 条路由；编队复制/自动编成、课程结算与队长设置 |
 | 道具、持有物与礼物箱 | `/api/Items/*`, `/api/Possessions/*`, `/api/Inboxes/*` | `✅` | 10 条路由；道具消耗、礼物箱领取与过期处理 |
@@ -43,9 +43,9 @@ OpenSirius Server 是一个面向协议分析、数据结构研究、后端实�
 | 试镜与联赛 | `/api/Auditions/*`, `/api/Leagues/*` | `✅` | 9 条路由；试镜关卡、联赛赛季与排行 |
 | TripleCast 与多人房间 | `/api/TripleCast/*`, `/api/MultiRooms/*` | `✅` | 23 条路由；TripleCast 赛程与 MultiRoom 生命周期 |
 | 抽卡、商店、限时特卖与转盘 | `/api/Gachas/*`, `/api/Shops/*`, `/api/FlashSale/*`, `/api/Roulettes/*` | `✅` | 28 条路由；加权抽卡/保底/重抽、商店可串行化刷新、已读状态 |
-| 活动与任务 | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `🟡` | 81 条路由；剧情/非剧情活动、排行、任务对账与领奖 |
+| 活动与任务 | `/api/Events/*`, `/api/NoneStoryEvents/*`, `/api/Missions/*` | `✅` | 81 条路由；剧情/非剧情活动、排行、任务对账与领奖 |
 | 剧情与漫画 | `/api/Episodes/*`, `/api/Comics/*` | `✅` | 5 条路由；剧情详情/阅读/全部阅读与漫画阅读 |
-| 剧团与好友 | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `🟡` | 65 条路由；剧团管理/聊天/邀请、好友申请与收藏 |
+| 剧团与好友 | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `✅` | 65 条路由；剧团管理/聊天/邀请、好友申请与收藏 |
 | 摄影与相册 | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `✅` | 28 条路由；摄影生成、相册管理、收藏与资源分发 |
 | 实时 Hub（MagicGonion） | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `✅` | 31 个 Hub 方法，基于 `MagicGonion`（已完成 1:1 C# 等价核对并通过 `MagicOnion.Client 7.0.6` 互通验证） |
 

@@ -278,7 +278,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 			})
 			return
 		}
-		result, err := svc.CreateCircleWithRequestID(
+		result, missionUpdates, missionEffects, err := svc.CreateCircleWithRequestIDAndMissionState(
 			c.Request.Context(),
 			p.AccountID,
 			payload,
@@ -309,7 +309,8 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			updates = wrapUserUpdate(user)
 		}
-		WriteOK(c, result, updates, []any{}, []any{})
+		updates = append(updates, missionUpdates...)
+		WriteOK(c, result, updates, []any{}, missionEffects)
 	})
 	ci.POST("/Condition", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)

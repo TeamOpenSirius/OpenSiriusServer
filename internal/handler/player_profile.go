@@ -26,21 +26,24 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				return
 			}
 			times, err := strconv.Atoi(c.Query("times"))
-			if err != nil || times <= 0 || times > service.MaxStaminaRecoverTimesPerRequest {
-				WriteFault(c, http.StatusBadRequest, http.StatusBadRequest, "invalid times")
+			if err != nil || times <= 0 || times > int(service.MaxPlayerStaminaRecoveryTimes) {
+				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
-			updatedUser, updatedCurrency, err := dataSvc.RecoverStaminaByJewel(c.Request.Context(), p.AccountID, int32(times))
+			updatedUser, updatedCurrency, err := accountSvc.RecoverStaminaByJewel(c.Request.Context(), p.AccountID, int32(times))
 			if err != nil {
 				var de *service.DomainError
 				if errors.As(err, &de) {
-					WriteFault(c, de.StatusCode, int32(de.StatusCode), de.Reason)
+					writePlayerApiFailure(c, de.StatusCode)
 					return
 				}
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{updatedUser, updatedCurrency}, nil, nil)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{
+				{Key: 0, Value: updatedUser},
+				{Key: 128, Value: updatedCurrency},
+			}, nil, nil)
 		})
 
 		player.POST("/UpdateHomeDisplayPreference", func(c *gin.Context) {
@@ -58,7 +61,7 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				writePlayerApiFailure(c, http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Value: updated}}, nil, nil)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Key: 3, Value: updated}}, nil, nil)
 		})
 
 		player.POST("/SetHomeBGM", func(c *gin.Context) {
@@ -73,15 +76,20 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 			if err1 != nil || err2 != nil || (c.Query("mHomeBGMDetailId") != "" && err3 != nil) ||
 				bgmID <= 0 || detailID < 0 ||
 				(selType != protocol.HomeBGMSelectionTypes_UserSelect && selType != protocol.HomeBGMSelectionTypes_Random) {
-				WriteFault(c, http.StatusBadRequest, http.StatusBadRequest, "invalid home bgm parameters")
+				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
-			updated, err := dataSvc.SetHomeBGM(c.Request.Context(), p.AccountID, bgmID, selType, detailID)
+			updated, err := accountSvc.SetHomeBGM(c.Request.Context(), p.AccountID, bgmID, selType, detailID)
 			if err != nil {
+				var de *service.DomainError
+				if errors.As(err, &de) {
+					writePlayerApiFailure(c, de.StatusCode)
+					return
+				}
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{updated}, nil, nil)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Key: 161, Value: updated}}, nil, nil)
 		})
 
 		player.POST("/UpdateTutorial", func(c *gin.Context) {
@@ -99,7 +107,8 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Value: updated}}, nil, nil, false, true)
+			clearPlayerUserBalances(updated)
+			WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Key: 0, Value: updated}}, nil, nil, false, true)
 		})
 
 		updateTime := func(c *gin.Context) {
@@ -107,12 +116,17 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 			if !ok {
 				return
 			}
-			updated, err := dataSvc.UpdateSplashLastDisplayTime(c.Request.Context(), p.AccountID, svc.Clock.NowUTC())
+			updated, err := accountSvc.UpdateHomeTransitionTime(c.Request.Context(), p.AccountID, svc.Clock.NowUTC())
 			if err != nil {
+				var de *service.DomainError
+				if errors.As(err, &de) {
+					writePlayerApiFailure(c, de.StatusCode)
+					return
+				}
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []any{updated}, nil, nil, false, true)
+			WriteOKCompressed(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Key: 0, Value: updated}}, nil, nil, false, true)
 		}
 		player.POST("/UpdateSplashLastDisplayTime", updateTime)
 		player.POST("/UpdateHomeLastTransitionTime", updateTime)
@@ -124,17 +138,22 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 			}
 			payload, err := apiwire.ReadRequest[protocol.UpdateGameHintPayload](c)
 			if err != nil || len(payload.Categories) == 0 {
-				WriteFault(c, http.StatusBadRequest, http.StatusBadRequest, "invalid payload")
+				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
-			hints, err := dataSvc.MarkGameHintsRead(c.Request.Context(), p.AccountID, payload.Categories)
+			hints, err := accountSvc.MarkGameHintsRead(c.Request.Context(), p.AccountID, payload.Categories)
 			if err != nil {
+				var de *service.DomainError
+				if errors.As(err, &de) {
+					writePlayerApiFailure(c, de.StatusCode)
+					return
+				}
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			updates := make([]any, 0, len(hints))
+			updates := make([]protocol.IDataObjectUnion, 0, len(hints))
 			for _, h := range hints {
-				updates = append(updates, h)
+				updates = append(updates, protocol.IDataObjectUnion{Key: 66, Value: h})
 			}
 			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, updates, nil, nil)
 		})
@@ -149,7 +168,7 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, updates, nil, nil)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, wrapPlayerUserUpdates(updates), nil, nil)
 		})
 
 		player.POST("/UpdateCapedPlayerRankAnnounce", func(c *gin.Context) {
@@ -162,7 +181,8 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{updated}, nil, nil)
+			clearPlayerUserBalances(updated)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Key: 0, Value: updated}}, nil, nil)
 		})
 	}
 
@@ -178,7 +198,7 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				writePlayerApiFailure(c, http.StatusBadRequest)
 				return
 			}
-			updated, err := dataSvc.EditProfile(c.Request.Context(), p.AccountID, payload)
+			updated, missionUpdates, effects, err := accountSvc.EditProfile(c.Request.Context(), p.AccountID, payload)
 			if err != nil {
 				var de *service.DomainError
 				if errors.As(err, &de) {
@@ -188,9 +208,32 @@ func RegisterPlayerProfileRoutes(r *gin.Engine, svc *service.Container) {
 				c.Status(http.StatusInternalServerError)
 				return
 			}
-			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []protocol.IDataObjectUnion{{Value: updated}}, nil, nil)
+			updates := make([]protocol.IDataObjectUnion, 0, len(missionUpdates)+1)
+			updates = append(updates, protocol.IDataObjectUnion{Key: 1, Value: updated})
+			updates = append(updates, missionUpdates...)
+			WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, updates, nil, effects)
 		})
 	}
+}
+
+func clearPlayerUserBalances(user *protocol.User) {
+	if user == nil {
+		return
+	}
+	user.PaidJewel = 0
+	user.FreeJewel = 0
+	user.Coin = 0
+}
+
+func wrapPlayerUserUpdates(updates []any) []protocol.IDataObjectUnion {
+	out := make([]protocol.IDataObjectUnion, 0, len(updates))
+	for _, update := range updates {
+		if user, ok := update.(*protocol.User); ok {
+			clearPlayerUserBalances(user)
+		}
+		out = append(out, protocol.IDataObjectUnion{Key: 0, Value: update})
+	}
+	return out
 }
 
 func writePlayerApiFailure(c *gin.Context, statusCode int) {
