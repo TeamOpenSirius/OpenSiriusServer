@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/vmihailenco/msgpack/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -30,23 +33,26 @@ const (
 	credentialTypeLoginToken int32 = 1
 	credentialTypeProvider   int32 = 2
 
-	sessionTTL           = 30 * 24 * time.Hour
-	confirmationCodeTTL  = 10 * time.Minute
-	takeoverPBKDF2Iters  = 210000
-	currencyTypeJewel    = int32(1)
-	currencyTypeCoin     = int32(2)
-	defaultInitialStamina int32 = 100
+	sessionTTL          = 30 * 24 * time.Hour
+	confirmationCodeTTL = 10 * time.Minute
+	takeoverPBKDF2Iters = 210000
+	currencyTypeJewel   = int32(1)
+	currencyTypeCoin    = int32(2)
 )
 
 var (
-	ErrAccountBanned   = errors.New("account_banned")
-	ErrAccountNotFound = errors.New("account_not_found")
+	ErrAccountBanned    = errors.New("account_banned")
+	ErrAccountNotFound  = errors.New("account_not_found")
 	ErrInvalidBirthDate = errors.New("invalid_birth_date")
 )
 
 // AccountService handles registration, authentication, sessions, account linking, confirmation codes, and takeover.
 type AccountService struct {
 	c *Container
+}
+
+func init() {
+	msgpack.Register(protocol.User{}, encodeProtocolUser, nil)
 }
 
 // NewAccountService constructs an AccountService backed by Container.
@@ -66,7 +72,6 @@ func (s *AccountService) Register(ctx context.Context, payload protocol.Register
 	loginToken := newPrefixedToken("login", 32)
 	userKey := newHexToken(16)
 	accountUUID := newUUIDv4()
-	hashUserID := newHexToken(8)
 
 	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {
 		var publicUserID int64
@@ -105,17 +110,17 @@ func (s *AccountService) Register(ctx context.Context, payload protocol.Register
 			ProtocolObjectID:     1,
 			DisplayName:          name,
 			PlayerRank:           1,
-			CurrentStamina:       defaultInitialStamina,
+			CurrentStamina:       newUserInitialStamina,
 			MaxStaminaRestoredAt: nowMs,
-			PlayerRankLimit:      999,
+			PlayerRankLimit:      defaultPlayerRankLimit,
 			GameStartAt:          nowMs,
-			HashUserID:           hashUserID,
+			HashUserID:           strconv.FormatInt(publicUserID, 10),
 			TutorialStatus:       int32(protocol.TutorialStatus_Start),
 			CreatedAt:            nowMs,
 			UpdatedAt:            nowMs,
 			Revision:             1,
 		}
-		if err := tx.Create(&profile).Error; err != nil {
+		if err := tx.Select("*").Create(&profile).Error; err != nil {
 			return fmt.Errorf("create user_profile: %w", err)
 		}
 
@@ -612,6 +617,75 @@ func ToProtocolUser(p *model.UserProfile, wallets []model.AssetWallet) *protocol
 		IsCapedPlayerRank:              p.IsCapedPlayerRank,
 		RequireCapedPlayerRankAnnounce: p.RequireCapedPlayerRankAnnounce,
 	}
+}
+
+func encodeProtocolUser(enc *msgpack.Encoder, value reflect.Value) error {
+	user := value.Interface().(protocol.User)
+	if err := enc.EncodeArrayLen(20); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt64(user.Id); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.PlayerRank); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.CurrentRankPoint); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.CurrentStamina); err != nil {
+		return err
+	}
+	if err := enc.EncodeTime(user.MaxStaminaRestoredAt.UTC()); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.PaidJewel); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.FreeJewel); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.Coin); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.PlayerRankLimit); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.StaminaRecoverTimesWithJewel); err != nil {
+		return err
+	}
+	if err := enc.EncodeTime(user.CircleUsageRestrictionsEndTime.UTC()); err != nil {
+		return err
+	}
+	if user.CircleId == "" {
+		if err := enc.EncodeNil(); err != nil {
+			return err
+		}
+	} else if err := enc.EncodeString(user.CircleId); err != nil {
+		return err
+	}
+	if err := enc.EncodeTime(user.GameStartAt.UTC()); err != nil {
+		return err
+	}
+	if err := enc.EncodeString(user.HashUserId); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(int32(user.BanLevel)); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(int32(user.TutorialStatus)); err != nil {
+		return err
+	}
+	if err := enc.EncodeInt32(user.MonthlyPayment); err != nil {
+		return err
+	}
+	if err := enc.EncodeTime(user.SplashLastDisplayedAt.UTC()); err != nil {
+		return err
+	}
+	if err := enc.EncodeBool(user.IsCapedPlayerRank); err != nil {
+		return err
+	}
+	return enc.EncodeBool(user.RequireCapedPlayerRankAnnounce)
 }
 
 func newPrefixedToken(prefix string, nBytes int) string {

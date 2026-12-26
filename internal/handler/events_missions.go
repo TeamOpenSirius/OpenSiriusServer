@@ -65,6 +65,9 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		status := service.EventMissionStatusCode(err)
 		WriteFault(c, status, int32(status), err.Error())
 	}
+	writeCSError := func(c *gin.Context, status int, payload any) {
+		_ = apiwire.Result{StatusCode: status, Payload: payload}.Write(c)
+	}
 	getAndPost := func(grp *gin.RouterGroup, path string, h gin.HandlerFunc) {
 		grp.GET(path, h)
 		grp.POST(path, h)
@@ -146,12 +149,12 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 	ev.POST("/GetEventTopRanking", func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Query("mEventId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid mEventId")
+			writeCSError(c, http.StatusBadRequest, nil)
 			return
 		}
 		rank, err := ems.TopEventRanking(c.Request.Context(), id, nil)
 		if err != nil {
-			writeServiceError(c, err)
+			writeCSError(c, service.EventMissionStatusCode(err), nil)
 			return
 		}
 		WriteOK(c, rank, []any{}, []any{}, []any{})
@@ -300,7 +303,20 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		WriteOK(c, &protocol.RawRanking{UserId: strconv.FormatInt(p.PublicUserID, 10)}, []any{}, []any{}, []any{})
+		id, err := strconv.ParseInt(c.Query("mEventId"), 10, 64)
+		if err != nil || id <= 0 {
+			writeCSError(c, http.StatusBadRequest, nil)
+			return
+		}
+		rank, err := ems.MyEventRanking(c.Request.Context(), p.AccountID, id)
+		if err != nil {
+			writeCSError(c, service.EventMissionStatusCode(err), nil)
+			return
+		}
+		if rank != nil && rank.UserId == "" {
+			rank.UserId = strconv.FormatInt(p.PublicUserID, 10)
+		}
+		WriteOK(c, rank, []any{}, []any{}, []any{})
 	})
 
 	// Camp ranking
@@ -341,6 +357,11 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 
 	// Concours / Tournament
 	getAndPost(ev, "/Concours", func(c *gin.Context) {
+		id, err := strconv.ParseInt(c.Query("concoursMasterId"), 10, 64)
+		if err != nil || id <= 0 {
+			writeCSError(c, http.StatusBadRequest, nil)
+			return
+		}
 		WriteOK(c, &protocol.ConcoursInfomationResult{
 			Details: []*protocol.ConcoursDetailInformationResult{},
 		}, []any{}, []any{}, []any{})
@@ -611,14 +632,15 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		id, valid := routeQueryValid(c, "routeMissionId", "missionId")
-		if !valid || c.Query("missionId") == "" {
-			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+		id, err := strconv.ParseInt(c.Param("routeMissionId"), 10, 64)
+		qid, qerr := strconv.ParseInt(c.Query("missionId"), 10, 64)
+		if err != nil || qerr != nil || id <= 0 || id != qid {
+			writeCSError(c, http.StatusBadRequest, []*protocol.ReceivedThing{})
 			return
 		}
 		res, err := ems.ReceiveMissionRewards(c.Request.Context(), p.AccountID, &id, nil, nil)
 		if err != nil {
-			writeServiceError(c, err)
+			writeCSError(c, 500, []*protocol.ReceivedThing{})
 			return
 		}
 		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)
@@ -631,13 +653,13 @@ func RegisterEventsMissionsRoutes(r *gin.Engine, svc *service.Container) {
 		catRaw := c.Query("missionCategory")
 		catVal, err := strconv.ParseInt(catRaw, 10, 32)
 		if catRaw == "" || err != nil || !validMissionCategory(protocol.MissionCategories(catVal)) {
-			WriteOK(c, []*protocol.ReceivedThing{}, []any{}, []any{}, []any{})
+			writeCSError(c, http.StatusBadRequest, []*protocol.ReceivedThing{})
 			return
 		}
 		cat := protocol.MissionCategories(catVal)
 		res, err := ems.ReceiveMissionRewards(c.Request.Context(), p.AccountID, nil, &cat, nil)
 		if err != nil {
-			writeServiceError(c, err)
+			writeCSError(c, http.StatusInternalServerError, []*protocol.ReceivedThing{})
 			return
 		}
 		WriteOK(c, res.Payload, res.Updates, res.Deletes, res.Effects)

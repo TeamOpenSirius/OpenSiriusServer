@@ -9,6 +9,7 @@ import (
 	"math/rand"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
@@ -693,95 +694,211 @@ func (s *EventsMissionsService) updateMissionRow(ctx context.Context, db *gorm.D
 	return nil
 }
 
-// ReceiveMissionRewards claims rewards for one mission, all missions in a category, or specific mission IDs.
-// It advances multi-stage mission ladders and emits Mission and Currency/Item/Nameplate updates.
+// ReceiveMissionRewards reconciles mission progress, claims cleared rewards for one mission,
+// all missions in a category, or specific mission IDs, and returns the updated mission states
+// along with Currency/Item/Nameplate grant updates (matching C# ReceiveCoreAsync).
 func (s *EventsMissionsService) ReceiveMissionRewards(ctx context.Context, userID int64, missionID *int64, category *protocol.MissionCategories, missionIDs []int64) (*EventMissionResult[[]*protocol.ReceivedThing], error) {
 	if userID <= 0 {
 		return nil, emError(401, "unauthorized", ErrEventMissionDenied)
 	}
 	if missionID != nil && *missionID <= 0 {
-		return nil, emError(400, "invalid_mission_id", ErrEventMissionInvalid)
+		return nil, emError(500, "mission reward receive failed", ErrEventMissionInvalid)
 	}
 	res := newEMResult([]*protocol.ReceivedThing{})
 	now := s.nowTime()
 	nowMs := now.UnixMilli()
+	if s.c.MasterData == nil || s.c.MasterData.Current() == nil {
+		return nil, emError(500, "master data unavailable", ErrEventMissionNotFound)
+	}
+	md := s.c.MasterData.Current()
+	touched := make(map[int64]bool)
+	touch := func(id int64) { touched[id] = true }
+	pendingCleared := make(map[int64]int64)
+	upsert := func(ux context.Context, udb *gorm.DB, uid, mid, val int64, atLeast, replace bool) error {
+		prevCleared := false
+		var existingRows []struct {
+			PeriodKey string `gorm:"column:period_key"`
+			Status    int32  `gorm:"column:status"`
+			ClaimedAt *int64 `gorm:"column:claimed_at"`
+		}
+		if mm, ok := s.findMissionMaster(mid); ok {
+			pKey := emMissionPeriodKey(*mm, now)
+			_ = udb.WithContext(ux).Raw(
+				`SELECT period_key, status, claimed_at FROM mission_progress WHERE user_id = ? AND mission_master_id = ?`,
+				uid, mid,
+			).Scan(&existingRows).Error
+			for _, er := range existingRows {
+				if er.PeriodKey == pKey || (pKey != "permanent" && er.PeriodKey == "permanent") {
+					prevCleared = er.Status >= emStatusCleared || er.ClaimedAt != nil
+					break
+				}
+			}
+		}
+		touch(mid)
+		if err := s.emUpsertMissionProgress(ux, udb, uid, mid, val, atLeast, replace, nowMs); err != nil {
+			return err
+		}
+		if mm, ok := s.findMissionMaster(mid); ok {
+			var newStatus int32
+			var newStage int64
+			_ = udb.WithContext(ux).Raw(
+				`SELECT status, current_stage_master_id FROM mission_progress WHERE user_id = ? AND mission_master_id = ? AND period_key = ?`,
+				uid, mid, emMissionPeriodKey(*mm, now),
+			).Row().Scan(&newStatus, &newStage)
+			if !prevCleared && newStatus >= emStatusCleared {
+				pendingCleared[mid] = newStage
+			}
+		}
+		return nil
+	}
 
 	err := s.c.WithTx(ctx, func(tx *gorm.DB) error {
-		rows, err := s.loadMissionRows(ctx, tx, userID, true)
+		// 1. Repair daily free pack mission 100400 when purchased.
+		purchased, err := s.emDailyFreePackPurchased(ctx, tx, userID, emDailyPeriodKey(now))
 		if err != nil {
 			return err
 		}
-		idFilter := make(map[int64]bool, len(missionIDs))
-		for _, id := range missionIDs {
-			idFilter[id] = true
-		}
-		grants := make([]emRewardGrant, 0)
-		acc := newEMGrantAccumulator()
-		for i := range rows {
-			r := &rows[i]
-			if missionID != nil && r.MissionMasterID != *missionID {
-				continue
+		if purchased {
+			if err := upsert(ctx, tx, userID, 100400, 1, false, false); err != nil {
+				return err
 			}
-			if len(idFilter) > 0 && !idFilter[r.MissionMasterID] {
+		}
+
+		// 2. Refresh daily completion aggregate mission 100300.
+		dailyCompleted, err := s.emActiveDailyCompletedCount(ctx, tx, userID, md, emDailyPeriodKey(now), now)
+		if err != nil {
+			return err
+		}
+		if err := upsert(ctx, tx, userID, 100300, dailyCompleted, true, false); err != nil {
+			return err
+		}
+
+		// 3. Reconcile beginner missions when requested (and no non-beginner mission ID).
+		if category == nil || *category == protocol.MissionCategories_Beginner {
+			isBeginnerScope := true
+			if missionID != nil {
+				m, ok := s.findMissionMaster(*missionID)
+				isBeginnerScope = ok && m.MissionCategory == protocol.MissionCategories_Beginner
+			}
+			if isBeginnerScope {
+				if err := s.emReconcileBeginnerMissions(ctx, tx, userID, md, nowMs, upsert); err != nil {
+					return err
+				}
+			}
+		}
+
+		// 4. Repair candidates: existing rows in current period whose progress is at least stored.
+		repairRows, err := s.loadMissionRows(ctx, tx, userID, false)
+		if err != nil {
+			return err
+		}
+		activeComeback, err := s.emActiveComebackCampaignID(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		for i := range repairRows {
+			r := &repairRows[i]
+			if missionID != nil && r.MissionMasterID != *missionID {
 				continue
 			}
 			m, ok := s.findMissionMaster(r.MissionMasterID)
 			if !ok || !emMissionIsActive(*m, now) {
 				continue
 			}
-			if r.PeriodKey != emMissionPeriodKey(*m, now) {
+			expectedKey := emMissionPeriodKey(*m, now)
+			if r.PeriodKey != expectedKey && r.PeriodKey != "permanent" {
+				continue
+			}
+			if m.ComebackCampaignMasterId != nil && *m.ComebackCampaignMasterId > 0 &&
+				(activeComeback == nil || *m.ComebackCampaignMasterId != *activeComeback) {
 				continue
 			}
 			if category != nil && m.MissionCategory != *category {
 				continue
 			}
+			if err := upsert(ctx, tx, userID, r.MissionMasterID, r.Progress, true, false); err != nil {
+				return err
+			}
+		}
+
+		// 5. Load claimable rows: status >= 2 and unclaimed.
+		rows, err := s.loadMissionRows(ctx, tx, userID, true)
+		if err != nil {
+			return err
+		}
+		unlockedBeginner, err := s.emUnlockedBeginnerMissionIDs(ctx, tx, userID, md, now)
+		if err != nil {
+			return err
+		}
+		grants := make([]emRewardGrant, 0)
+		acc := newEMGrantAccumulator()
+		type claimedMission struct {
+			row  emMissionRow
+			next *protocol.MissionStageMaster
+		}
+		claims := make([]claimedMission, 0)
+		for i := range rows {
+			r := rows[i]
+			if missionID != nil && r.MissionMasterID != *missionID {
+				continue
+			}
+			m, ok := s.findMissionMaster(r.MissionMasterID)
+			if !ok || !emMissionIsActive(*m, now) {
+				continue
+			}
+			pKey := emMissionPeriodKey(*m, now)
+			if r.PeriodKey != pKey {
+				continue
+			}
+			if category != nil && m.MissionCategory != *category {
+				continue
+			}
+			if r.ClaimedAt != nil || r.Status < emStatusCleared {
+				continue
+			}
+			if m.MissionCategory == protocol.MissionCategories_Beginner && unlockedBeginner != nil && !unlockedBeginner[r.MissionMasterID] {
+				continue
+			}
 			stages := emSortedStages(m)
-			if len(stages) == 0 || r.ClaimedAt != nil || r.Status < emStatusCleared {
+			idx := -1
+			for si, st := range stages {
+				if st.Id == r.CurrentStageMasterID {
+					idx = si
+					break
+				}
+			}
+			if idx < 0 || stages[idx].StageGoalValue <= 0 || r.Progress < stages[idx].StageGoalValue {
 				continue
 			}
-			idx := emFindStageIndex(stages, r.CurrentStageMasterID)
-			if idx < 0 {
-				idx = 0
+			var next *protocol.MissionStageMaster
+			if idx+1 < len(stages) {
+				next = stages[idx+1]
 			}
-			stage := stages[idx]
-			if r.Progress < stage.StageGoalValue {
-				continue
-			}
-			for _, rw := range stage.Rewards {
+			for _, rw := range stages[idx].Rewards {
 				if rw != nil && rw.ThingQuantity > 0 {
 					grants = append(grants, emRewardGrant{Type: rw.ThingType, MasterID: rw.ThingId, Quantity: rw.ThingQuantity})
 				}
 			}
-
-			expectRev := r.Revision
-			r.Revision++
-			r.UpdatedAt = nowMs
-			if idx+1 >= len(stages) {
-				v := nowMs
-				r.ClaimedAt = &v
-			} else {
-				next := stages[idx+1]
-				r.Target = next.StageGoalValue
-				r.CurrentStageMasterID = next.Id
-				r.Status = 0
-				r.CompletedAt = nil
-				r.ClaimedAt = nil
-				if r.Progress >= r.Target {
-					r.Status = emStatusCleared
-					v := nowMs
-					r.CompletedAt = &v
-				}
-			}
-			if err := s.updateMissionRow(ctx, tx, r, expectRev); err != nil {
-				return err
-			}
-			res.Updates = append(res.Updates, protocol.IDataObjectUnion{Value: emToProtocolMission(r)})
+			touch(r.MissionMasterID)
+			claims = append(claims, claimedMission{row: r, next: next})
 		}
+
 		if err := s.grantRewards(ctx, tx, userID, grants, acc); err != nil {
 			return err
 		}
 		s.currencyUpdates(ctx, tx, userID, acc)
 		res.Updates = append(res.Updates, acc.updates...)
+		for _, cm := range claims {
+			if err := s.emAdvanceClaimedMission(ctx, tx, &cm.row, cm.next, nowMs); err != nil {
+				return err
+			}
+		}
+		merged, effects, err := s.emCollectTouchedMissions(ctx, tx, userID, touched, pendingCleared, now)
+		if err != nil {
+			return err
+		}
+		res.Updates = append(res.Updates, merged...)
+		res.Effects = append(res.Effects, effects...)
 		res.Payload = acc.receivedThings()
 		return nil
 	})
@@ -789,6 +906,621 @@ func (s *EventsMissionsService) ReceiveMissionRewards(ctx context.Context, userI
 		return nil, err
 	}
 	return res, nil
+}
+
+func (s *EventsMissionsService) emCollectTouchedMissions(ctx context.Context, tx *gorm.DB, userID int64, touched map[int64]bool, pendingCleared map[int64]int64, now time.Time) ([]protocol.IDataObjectUnion, []protocol.INotificationObjectUnion, error) {
+	out := make([]protocol.IDataObjectUnion, 0)
+	effects := make([]protocol.INotificationObjectUnion, 0)
+	if len(touched) == 0 {
+		return out, effects, nil
+	}
+	ids := make([]int64, 0, len(touched))
+	for id := range touched {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	var rows []emMissionRow
+	if err := tx.WithContext(ctx).Raw(
+		`SELECT user_id, mission_master_id, period_key, progress, target, status,
+		        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
+		 FROM mission_progress WHERE user_id = ? AND mission_master_id IN ?`,
+		userID, ids,
+	).Scan(&rows).Error; err != nil {
+		return nil, nil, err
+	}
+	for i := range rows {
+		r := &rows[i]
+		m, ok := s.findMissionMaster(r.MissionMasterID)
+		if !ok || r.PeriodKey != emMissionPeriodKey(*m, now) || r.ProtocolObjectID <= 0 {
+			continue
+		}
+		stages := emSortedStages(m)
+		stageIdx := emFindStageIndex(stages, r.CurrentStageMasterID)
+		if stageIdx < 0 {
+			continue
+		}
+		pm := emToProtocolMission(r)
+		pm.IsCleared = r.ClaimedAt != nil || (stages[stageIdx].StageGoalValue > 0 && r.Progress >= stages[stageIdx].StageGoalValue)
+		out = append(out, protocol.IDataObjectUnion{Value: pm})
+		if st, ok := pendingCleared[r.MissionMasterID]; ok && pm.IsCleared && !pm.IsRewardReceived && st == r.CurrentStageMasterID {
+			effects = append(effects, protocol.INotificationObjectUnion{Value: &protocol.MissionCleared{
+				MissionMasterId:      r.MissionMasterID,
+				MissionStageMasterId: r.CurrentStageMasterID,
+			}})
+		}
+	}
+	return out, effects, nil
+}
+
+func (s *EventsMissionsService) emActiveComebackCampaignID(ctx context.Context, db *gorm.DB, userID int64) (*int64, error) {
+	var ids []int64
+	err := db.WithContext(ctx).Raw(`SELECT COALESCE(comeback_campaign_id, 0) FROM user_login_states WHERE user_id = ?`, userID).Scan(&ids).Error
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	if ids[0] <= 0 {
+		return nil, nil
+	}
+	v := ids[0]
+	return &v, nil
+}
+
+func (s *EventsMissionsService) emDailyFreePackPurchased(ctx context.Context, db *gorm.DB, userID int64, periodKey string) (bool, error) {
+	var count int64
+	err := db.WithContext(ctx).Raw(
+		`SELECT COUNT(*) FROM user_jewel_shop_states
+		 WHERE user_id = ? AND jewel_shop_item_master_id = 4101 AND current_period_key = ? AND purchase_count > 0`,
+		userID, periodKey,
+	).Scan(&count).Error
+	return count > 0, err
+}
+
+func (s *EventsMissionsService) emActiveDailyCompletedCount(ctx context.Context, db *gorm.DB, userID int64, md *protocol.MasterDatabase, periodKey string, now time.Time) (int64, error) {
+	activeIDs := make([]int64, 0)
+	if md != nil && md.MissionMaster != nil {
+		for _, m := range md.MissionMaster.All() {
+			if m.Id > 0 && m.Id != 100300 && m.MissionCategory == protocol.MissionCategories_Daily && emMissionIsActive(m, now) {
+				activeIDs = append(activeIDs, m.Id)
+			}
+		}
+	}
+	if len(activeIDs) == 0 {
+		return 0, nil
+	}
+	var count int64
+	err := db.WithContext(ctx).Raw(
+		`SELECT COUNT(*) FROM mission_progress
+		 WHERE user_id = ? AND mission_master_id IN ? AND period_key = ? AND status >= 2`,
+		userID, activeIDs, periodKey,
+	).Scan(&count).Error
+	return count, err
+}
+
+// emUpsertMissionProgress mirrors C# MissionProgressTriggerService.UpdateAsync and records
+// the touched mission ID for the response merge pass.
+func (s *EventsMissionsService) emUpsertMissionProgress(ctx context.Context, db *gorm.DB, userID, masterID, value int64, setAtLeast, replaceValue bool, nowMs int64) error {
+	m, ok := s.findMissionMaster(masterID)
+	if !ok {
+		return emError(500, "mission master not found", ErrEventMissionNotFound)
+	}
+	stages := emSortedStages(m)
+	if len(stages) == 0 {
+		return nil
+	}
+	first := stages[0]
+	periodKey := emMissionPeriodKey(*m, s.nowTime())
+
+	var rows []emMissionRow
+	if err := db.WithContext(ctx).Raw(
+		`SELECT user_id, mission_master_id, period_key, progress, target, status,
+		        completed_at, claimed_at, current_stage_master_id, protocol_object_id, updated_at, revision
+		 FROM mission_progress WHERE user_id = ? AND mission_master_id = ? ORDER BY period_key FOR UPDATE`,
+		userID, masterID,
+	).Scan(&rows).Error; err != nil {
+		return err
+	}
+	var current *emMissionRow
+	for i := range rows {
+		if rows[i].PeriodKey == periodKey {
+			current = &rows[i]
+			break
+		}
+	}
+	if periodKey != "permanent" {
+		var permanent *emMissionRow
+		for i := range rows {
+			if rows[i].PeriodKey == "permanent" {
+				permanent = &rows[i]
+				break
+			}
+		}
+		if err := db.WithContext(ctx).Exec(
+			`DELETE FROM mission_progress WHERE user_id = ? AND mission_master_id = ? AND period_key <> ?`,
+			userID, masterID, periodKey,
+		).Error; err != nil {
+			return err
+		}
+		if current == nil && permanent != nil {
+			protoID := permanent.ProtocolObjectID
+			if protoID <= 0 {
+				var err error
+				protoID, err = s.nextProtocolObjectID(ctx, db)
+				if err != nil {
+					return err
+				}
+			}
+			copied := *permanent
+			copied.PeriodKey = periodKey
+			copied.ProtocolObjectID = protoID
+			copied.UpdatedAt = nowMs
+			copied.Revision = permanent.Revision + 1
+			current = &copied
+			if err := db.WithContext(ctx).Exec(
+				`INSERT INTO mission_progress
+				 (user_id, mission_master_id, period_key, progress, target, status, completed_at, claimed_at,
+				  current_stage_master_id, protocol_object_id, unlocked_at, updated_at, revision)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				current.UserID, current.MissionMasterID, current.PeriodKey, current.Progress, current.Target,
+				current.Status, current.CompletedAt, current.ClaimedAt, current.CurrentStageMasterID,
+				current.ProtocolObjectID, nowMs, nowMs, current.Revision,
+			).Error; err != nil {
+				return err
+			}
+		}
+	}
+
+	if current == nil {
+		protoID, err := s.nextProtocolObjectID(ctx, db)
+		if err != nil {
+			return err
+		}
+		status := int32(0)
+		var completedAt *int64
+		if value >= first.StageGoalValue {
+			status = emStatusCleared
+			v := nowMs
+			completedAt = &v
+		}
+		return db.WithContext(ctx).Exec(
+			`INSERT INTO mission_progress
+			 (user_id, mission_master_id, period_key, progress, target, status, completed_at,
+			  current_stage_master_id, protocol_object_id, unlocked_at, updated_at, revision)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+			userID, masterID, periodKey, value, first.StageGoalValue, status, completedAt,
+			first.Id, protoID, nowMs, nowMs,
+		).Error
+	}
+
+	stageIdx := emFindStageIndex(stages, current.CurrentStageMasterID)
+	if stageIdx < 0 {
+		stageIdx = 0
+	}
+	stage := stages[stageIdx]
+	progress := value
+	if current.ClaimedAt != nil || !replaceValue {
+		if setAtLeast && current.Progress > progress {
+			progress = current.Progress
+		}
+	}
+	target := stage.StageGoalValue
+	status := int32(0)
+	var completedAt *int64
+	if current.ClaimedAt != nil || progress >= target {
+		status = current.Status
+		if status < emStatusCleared {
+			status = emStatusCleared
+		}
+		completedAt = current.CompletedAt
+		if completedAt == nil {
+			v := nowMs
+			completedAt = &v
+		}
+	}
+	protoID := current.ProtocolObjectID
+	if protoID <= 0 {
+		var err error
+		protoID, err = s.nextProtocolObjectID(ctx, db)
+		if err != nil {
+			return err
+		}
+	}
+	return db.WithContext(ctx).Exec(
+		`UPDATE mission_progress
+		 SET progress = ?, target = ?, status = ?, completed_at = ?,
+		     current_stage_master_id = ?, protocol_object_id = ?, updated_at = ?, revision = revision + 1
+		 WHERE user_id = ? AND mission_master_id = ? AND period_key = ?`,
+		progress, target, status, completedAt, stage.Id, protoID, nowMs,
+		userID, masterID, periodKey,
+	).Error
+}
+
+func (s *EventsMissionsService) emAdvanceClaimedMission(ctx context.Context, db *gorm.DB, r *emMissionRow, next *protocol.MissionStageMaster, nowMs int64) error {
+	if next == nil {
+		v := nowMs
+		r.ClaimedAt = &v
+	} else {
+		r.Target = next.StageGoalValue
+		r.CurrentStageMasterID = next.Id
+		r.ClaimedAt = nil
+		if r.Progress >= r.Target {
+			r.Status = emStatusCleared
+			v := nowMs
+			r.CompletedAt = &v
+		} else {
+			r.Status = 0
+			r.CompletedAt = nil
+		}
+	}
+	r.UpdatedAt = nowMs
+	return db.WithContext(ctx).Exec(
+		`UPDATE mission_progress
+		 SET target = ?, status = ?, completed_at = ?, claimed_at = ?,
+		     current_stage_master_id = ?, updated_at = ?, revision = revision + 1
+		 WHERE user_id = ? AND mission_master_id = ? AND period_key = ?`,
+		r.Target, r.Status, r.CompletedAt, r.ClaimedAt, r.CurrentStageMasterID, r.UpdatedAt,
+		r.UserID, r.MissionMasterID, r.PeriodKey,
+	).Error
+}
+
+type emBeginnerUpsertFunc func(ctx context.Context, db *gorm.DB, userID, masterID, value int64, setAtLeast, replaceValue bool) error
+
+// emReconcileBeginnerMissions mirrors C# ReconcileBeginnerAsync(BeginnerMissionArea.All).
+func (s *EventsMissionsService) emReconcileBeginnerMissions(ctx context.Context, db *gorm.DB, userID int64, md *protocol.MasterDatabase, nowMs int64, upsert emBeginnerUpsertFunc) error {
+	masters := make(map[int64]bool, 42)
+	if md.MissionMaster != nil {
+		now := time.UnixMilli(nowMs)
+		for _, m := range md.MissionMaster.All() {
+			if m.MissionCategory == protocol.MissionCategories_Beginner && m.Id >= 1 && m.Id <= 42 && emMissionIsActive(m, now) {
+				masters[m.Id] = true
+			}
+		}
+	}
+	if len(masters) == 0 {
+		return nil
+	}
+
+	metrics := make(map[int64]int64)
+	exact := map[int64]bool{8: true, 14: true, 15: true, 16: true, 20: true, 26: true, 4: true, 40: true}
+	queryInt64 := func(dst *int64, query string, args ...any) error {
+		return db.WithContext(ctx).Raw(query, args...).Scan(dst).Error
+	}
+
+	var prof struct {
+		PlayerRank      int64    `gorm:"column:player_rank"`
+		Nameplate       *int64   `gorm:"column:nameplate_master_id"`
+		Trophy1         *int64   `gorm:"column:trophy_master_id"`
+		Trophy2         *int64   `gorm:"column:trophy_master_id_2"`
+		Trophy3         *int64   `gorm:"column:trophy_master_id_3"`
+		Comment         string   `gorm:"column:comment"`
+		PlayerRateExact *float64 `gorm:"column:player_rate_exact"`
+	}
+	if err := db.WithContext(ctx).Raw(
+		`SELECT player_rank, nameplate_master_id, trophy_master_id, trophy_master_id_2, trophy_master_id_3,
+		        COALESCE(comment, '') AS comment, player_rate_exact
+		 FROM user_profiles WHERE user_id = ?`,
+		userID,
+	).Scan(&prof).Error; err != nil {
+		return err
+	}
+	for _, id := range []int64{7, 13, 19, 25, 31, 37} {
+		metrics[id] = prof.PlayerRank
+	}
+	positive := func(p *int64) bool { return p != nil && *p > 0 }
+	if positive(prof.Nameplate) || positive(prof.Trophy1) || positive(prof.Trophy2) || positive(prof.Trophy3) {
+		metrics[27] = 1
+	}
+	if strings.TrimSpace(prof.Comment) != "" {
+		metrics[28] = 1
+	}
+	if prof.PlayerRateExact != nil && *prof.PlayerRateExact > 0 {
+		metrics[29] = int64(math.Floor(*prof.PlayerRateExact))
+	}
+
+	var charCount int64
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM character_instances WHERE user_id = ? AND level >= 10`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[8] = 1
+	}
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM character_instances WHERE user_id = ? AND (sense_level >= 2 OR secondary_sense_level >= 2)`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[14] = 1
+	}
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM character_instances WHERE user_id = ? AND awakening_level >= 1`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[33] = 1
+	}
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM character_instances WHERE user_id = ? AND talent_stage >= 1`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[34] = 1
+	}
+
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM poster_instances WHERE user_id = ? AND level >= 2`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[15] = 1
+	}
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM poster_instances WHERE user_id = ? AND released_episode > 0`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[16] = 1
+	}
+
+	var photoCount int64
+	if err := queryInt64(&photoCount, `SELECT COUNT(*) FROM photos WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	metrics[10] = photoCount
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM photos WHERE user_id = ? AND level >= 2`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[26] = 1
+	}
+
+	assigned, err := NewPhotoService(s.c).readActiveAssignments(ctx, db, userID)
+	if err == nil && len(assigned) > 0 {
+		pIDs := make([]int64, 0, len(assigned))
+		for pid := range assigned {
+			pIDs = append(pIDs, pid)
+		}
+		var owned int64
+		if err := queryInt64(&owned, `SELECT COUNT(*) FROM photos WHERE user_id = ? AND id IN ?`, userID, pIDs); err != nil {
+			return err
+		}
+		if owned > 0 {
+			metrics[11] = 1
+		}
+	}
+
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM favorite_stamps WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[21] = 1
+	}
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM circle_members WHERE user_id = ? AND is_active = true`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[38] = 1
+	}
+
+	var auditionCount int64
+	if err := queryInt64(&auditionCount, `SELECT COUNT(*) FROM audition_clear_states WHERE user_id = ? AND (phase > 0 OR skip_clear_phase > 0)`, userID); err != nil {
+		return err
+	}
+	metrics[4] = auditionCount
+	metrics[40] = auditionCount
+
+	// Stories: main story completed episodes and distinct spot conversation episodes.
+	var readIDs []int64
+	if err := db.WithContext(ctx).Raw(`SELECT DISTINCT episode_master_id FROM story_episode_states WHERE user_id = ? AND status >= 2`, userID).Scan(&readIDs).Error; err != nil {
+		return err
+	}
+	readSet := make(map[int64]bool, len(readIDs))
+	for _, id := range readIDs {
+		readSet[id] = true
+	}
+	if md.EpisodeMaster != nil && md.StoryMaster != nil {
+		for _, eid := range readIDs {
+			ep, ok := md.EpisodeMaster.Find(eid)
+			if !ok {
+				continue
+			}
+			st, ok := md.StoryMaster.Find(ep.StoryMasterId)
+			if ok && st.Type == protocol.StoryTypes_Main {
+				metrics[1]++
+			}
+		}
+	}
+	if md.SpotConversationMaster != nil {
+		seenSpot := make(map[int64]bool)
+		for _, sp := range md.SpotConversationMaster.All() {
+			if sp.EpisodeMasterId > 0 && !seenSpot[sp.EpisodeMasterId] {
+				seenSpot[sp.EpisodeMasterId] = true
+				if readSet[sp.EpisodeMasterId] {
+					metrics[23]++
+				}
+			}
+		}
+	}
+
+	// Lives.
+	var liveRows []struct {
+		LiveMasterID int64 `gorm:"column:live_master_id"`
+		Difficulty   int32 `gorm:"column:difficulty"`
+		ClearCount   int64 `gorm:"column:clear_count"`
+		FullCombo    bool  `gorm:"column:full_combo"`
+		AllPerfect   bool  `gorm:"column:all_perfect"`
+		ClearLamp    int32 `gorm:"column:clear_lamp"`
+	}
+	if err := db.WithContext(ctx).Raw(
+		`SELECT live_master_id, difficulty, COALESCE(clear_count, 0) AS clear_count,
+		        COALESCE(full_combo, false) AS full_combo, COALESCE(all_perfect, false) AS all_perfect,
+		        COALESCE(clear_lamp, 0) AS clear_lamp
+		 FROM live_stage_states WHERE user_id = ?`,
+		userID,
+	).Scan(&liveRows).Error; err != nil {
+		return err
+	}
+	musicIDs := make(map[int64]bool)
+	for _, lr := range liveRows {
+		metrics[3] += lr.ClearCount
+		if lr.ClearCount > 0 && md.LiveMaster != nil {
+			if lm, ok := md.LiveMaster.Find(lr.LiveMasterID); ok && lm.MusicMasterId > 0 {
+				musicIDs[lm.MusicMasterId] = true
+			}
+		}
+		if lr.Difficulty == int32(protocol.MusicDifficulties_Extra) && lr.ClearCount > 0 {
+			metrics[35]++
+		}
+		if lr.FullCombo || lr.AllPerfect || lr.ClearLamp >= 2 {
+			metrics[41] = 1
+		}
+	}
+	metrics[20] = int64(len(musicIDs))
+
+	var sess struct {
+		Lessons int64 `gorm:"column:lessons"`
+		Leagues int64 `gorm:"column:leagues"`
+		Stamina int64 `gorm:"column:stamina"`
+	}
+	if err := db.WithContext(ctx).Raw(
+		`SELECT COUNT(*) FILTER (WHERE mode = 8 AND state = 2) AS lessons,
+		        COUNT(*) FILTER (WHERE mode = 3 AND state = 2) AS leagues,
+		        COALESCE(SUM(stamina_cost), 0) AS stamina
+		 FROM live_sessions WHERE user_id = ? AND completed_at IS NOT NULL`,
+		userID,
+	).Scan(&sess).Error; err != nil {
+		return err
+	}
+	metrics[2] = sess.Lessons
+	metrics[32] = sess.Leagues
+	metrics[5] = sess.Stamina
+	metrics[39] = sess.Stamina
+	if err := queryInt64(&charCount, `SELECT COUNT(*) FROM live_results WHERE user_id = ? AND star_act_score > 0`, userID); err != nil {
+		return err
+	}
+	if charCount > 0 {
+		metrics[22] = 1
+	}
+
+	var storedRows []emMissionRow
+	if err := db.WithContext(ctx).Raw(
+		`SELECT mission_master_id, progress FROM mission_progress
+		 WHERE user_id = ? AND period_key = 'permanent' AND mission_master_id >= 1 AND mission_master_id <= 42`,
+		userID,
+	).Scan(&storedRows).Error; err != nil {
+		return err
+	}
+	storedProg := make(map[int64]int64, len(storedRows))
+	for _, r := range storedRows {
+		storedProg[r.MissionMasterID] = r.Progress
+	}
+	for id := range masters {
+		if id%6 != 0 {
+			if _, ok := metrics[id]; !ok {
+				metrics[id] = storedProg[id]
+			}
+		}
+	}
+
+	// Deterministic metric update order by master ID.
+	metricIDs := make([]int64, 0, len(metrics))
+	for id := range metrics {
+		metricIDs = append(metricIDs, id)
+	}
+	sort.Slice(metricIDs, func(i, j int) bool { return metricIDs[i] < metricIDs[j] })
+	for _, id := range metricIDs {
+		if !masters[id] {
+			continue
+		}
+		if err := upsert(ctx, db, userID, id, metrics[id], true, exact[id]); err != nil {
+			return err
+		}
+	}
+
+	// Aggregates: 6, 12, 18, 24, 30, 36, 42 computed from completed rows.
+	completedSet := make(map[int64]bool)
+	var completedIDs []int64
+	if err := db.WithContext(ctx).Raw(
+		`SELECT DISTINCT mission_master_id FROM mission_progress
+		 WHERE user_id = ? AND period_key = 'permanent' AND mission_master_id >= 1 AND mission_master_id <= 41
+		   AND (claimed_at IS NOT NULL OR status >= 2)`,
+		userID,
+	).Scan(&completedIDs).Error; err != nil {
+		return err
+	}
+	for _, id := range completedIDs {
+		completedSet[id] = true
+	}
+	for _, id := range []int64{6, 12, 18, 24, 30, 36, 42} {
+		if !masters[id] {
+			continue
+		}
+		var count int64
+		for cid := range completedSet {
+			if id == 42 {
+				if cid <= 41 {
+					count++
+				}
+			} else if cid >= id-5 && cid < id {
+				count++
+			}
+		}
+		if err := upsert(ctx, db, userID, id, count, true, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// emUnlockedBeginnerMissionIDs mirrors C# GetUnlockedBeginnerMissionIdsAsync.
+// Returns nil when no active gradual group is applicable (no unlock filter).
+func (s *EventsMissionsService) emUnlockedBeginnerMissionIDs(ctx context.Context, db *gorm.DB, userID int64, md *protocol.MasterDatabase, now time.Time) (map[int64]bool, error) {
+	if md == nil || md.GradualMissionGroupMaster == nil {
+		return nil, nil
+	}
+	groups := md.GradualMissionGroupMaster.All()
+	var active *protocol.GradualMissionGroupMaster
+	for i := range groups {
+		g := &groups[i]
+		if g.Id <= 0 || !emMissionIsActive(protocol.MissionMaster{StartDate: g.StartDate, EndDate: g.EndDate}, now) {
+			continue
+		}
+		if active == nil || g.StartDate.After(active.StartDate) || (g.StartDate.Equal(active.StartDate) && g.Id > active.Id) {
+			active = g
+		}
+	}
+	if active == nil {
+		return nil, nil
+	}
+	var startAt *int64
+	if err := db.WithContext(ctx).Raw(
+		`SELECT start_at FROM gradual_mission_groups WHERE user_id = ? AND group_master_id = ?`,
+		userID, active.Id,
+	).Scan(&startAt).Error; err != nil {
+		return nil, err
+	}
+	if startAt == nil || *startAt <= 0 {
+		return map[int64]bool{}, nil
+	}
+	unlockDay := emUnlockedBeginnerDay(*startAt, now)
+	out := make(map[int64]bool)
+	for _, gm := range active.Missions {
+		if gm == nil || gm.Days <= 0 {
+			continue
+		}
+		for _, mid := range gm.MissionMasterIds {
+			if mid <= 0 || out[mid] {
+				continue
+			}
+			if gm.Days <= unlockDay {
+				out[mid] = true
+			}
+		}
+	}
+	return out, nil
+}
+
+func emUnlockedBeginnerDay(startAt int64, now time.Time) int64 {
+	startJST := time.UnixMilli(startAt).In(jstOffset)
+	firstJST := time.Date(startJST.Year(), startJST.Month(), startJST.Day(), 5, 0, 0, 0, jstOffset)
+	nowJST := now.In(jstOffset)
+	if nowJST.Before(firstJST) {
+		return 0
+	}
+	return int64(nowJST.Sub(firstJST).Hours()/24) + 1
 }
 
 // ReceivePickupCharacterMissionRewards claims pickup character mission detail rewards.
@@ -2056,6 +2788,11 @@ func (s *EventsMissionsService) TopEventRanking(ctx context.Context, eventMaster
 		RawRanking:   []*protocol.RawRanking{},
 		UserProfiles: []*protocol.SharedUserProfile{},
 	}
+	if s.c.MasterData != nil && s.c.MasterData.Current() != nil && s.c.MasterData.Current().EventMaster != nil {
+		if _, ok := s.c.MasterData.Current().EventMaster.Find(eventMasterID); !ok {
+			return nil, emError(404, "event master not found", ErrEventMissionNotFound)
+		}
+	}
 	var rows []struct {
 		UserID   int64 `gorm:"column:user_id"`
 		PublicID int64 `gorm:"column:public_user_id"`
@@ -2089,6 +2826,51 @@ func (s *EventsMissionsService) TopEventRanking(ctx context.Context, eventMaster
 		out.UserProfiles = append(out.UserProfiles, &protocol.SharedUserProfile{UserId: uid})
 	}
 	return out, nil
+}
+
+// MyEventRanking mirrors C# EventRankingService.GetMyRankingAsync.
+func (s *EventsMissionsService) MyEventRanking(ctx context.Context, userID, eventMasterID int64) (*protocol.RawRanking, error) {
+	var eventType *int32
+	if s.c.MasterData != nil && s.c.MasterData.Current() != nil && s.c.MasterData.Current().EventMaster != nil {
+		m, ok := s.c.MasterData.Current().EventMaster.Find(eventMasterID)
+		if !ok {
+			return nil, emError(404, "event master not found", ErrEventMissionNotFound)
+		}
+		et := int32(m.EventType)
+		eventType = &et
+	}
+	var rows []struct {
+		Points int64 `gorm:"column:points"`
+	}
+	q := `SELECT points FROM event_user_states WHERE event_master_id = ?`
+	args := []any{eventMasterID}
+	if eventType != nil {
+		q += ` AND event_type = ?`
+		args = append(args, *eventType)
+	}
+	q += ` ORDER BY points DESC, updated_at ASC LIMIT 100`
+	if err := s.c.DB.WithContext(ctx).Raw(q, args...).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	var myPoints int64
+	var found bool
+	if err := s.c.DB.WithContext(ctx).Raw(
+		`SELECT COALESCE(points, 0) FROM event_user_states WHERE event_master_id = ? AND user_id = ? LIMIT 1`,
+		eventMasterID, userID,
+	).Row().Scan(&myPoints); err == nil {
+		found = true
+	}
+	if !found {
+		return nil, nil
+	}
+	rank := int32(0)
+	for i, r := range rows {
+		if r.Points <= myPoints {
+			rank = int32(i + 1)
+			break
+		}
+	}
+	return &protocol.RawRanking{Rank: rank, Point: int32(myPoints)}, nil
 }
 
 // ---------------------------------------------------------------------------

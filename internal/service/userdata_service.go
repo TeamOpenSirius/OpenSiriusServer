@@ -58,11 +58,7 @@ func (s *UserDataService) BuildUserDataSnapshot(ctx context.Context, accountID i
 	if err != nil {
 		return nil, err
 	}
-	objects := make([]any, 0, len(unions))
-	for _, union := range unions {
-		objects = append(objects, union)
-	}
-	return objects, nil
+	return orderUserDataSnapshot(unions), nil
 }
 
 // GetUserData assembles the complete /api/data/user snapshot as explicit
@@ -81,6 +77,9 @@ func (s *UserDataService) GetUserData(ctx context.Context, accountID int64) ([]p
 		if err := s.EnsureInitialized(ctx, accountID); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.reconcileUserDataSnapshotState(ctx, accountID); err != nil {
+		return nil, err
 	}
 
 	objects := make([]protocol.IDataObjectUnion, 0, 160)
@@ -104,6 +103,233 @@ func (s *UserDataService) GetUserData(ctx context.Context, accountID int64) ([]p
 		return nil, err
 	}
 	return objects, nil
+}
+
+func orderUserDataSnapshot(unions []protocol.IDataObjectUnion) []any {
+	byTag := make(map[int32][]any)
+	for _, union := range unions {
+		if union.Value == nil {
+			continue
+		}
+		byTag[union.Key] = append(byTag[union.Key], union)
+	}
+	objects := make([]any, 0, len(unions)+6)
+	used := make(map[int32]bool, len(byTag))
+	appendTags := func(tags ...int32) {
+		for _, tag := range tags {
+			objects = append(objects, byTag[tag]...)
+			used[tag] = true
+		}
+	}
+
+	objects = append(objects, nil)
+	appendTags(4, 5, 96, 162, 179, 94, 150, 41, 109, 40)
+	objects = append(objects, nil)
+	appendTags(97, 48, 122)
+	objects = append(objects, nil)
+	appendTags(6, 7, 124, 125, 174, 0, 1, 3, 2, 66, 67, 192, 128)
+	objects = append(objects, nil)
+	appendTags(148)
+	objects = append(objects, nil)
+
+	remaining := make([]int32, 0, len(byTag))
+	for tag := range byTag {
+		if !used[tag] {
+			remaining = append(remaining, tag)
+		}
+	}
+	sort.Slice(remaining, func(i, j int) bool { return remaining[i] < remaining[j] })
+	appendTags(remaining...)
+	objects = append(objects, nil)
+	return objects
+}
+
+func (s *UserDataService) reconcileUserDataSnapshotState(ctx context.Context, accountID int64) error {
+	md := s.c.masterDatabase()
+	if md == nil {
+		return nil
+	}
+	now := s.c.Clock.NowUTC()
+	return s.c.WithTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.WithContext(ctx).Exec(`SELECT pg_advisory_xact_lock(?)`, accountID).Error; err != nil {
+			return fmt.Errorf("lock user data snapshot reconciliation: %w", err)
+		}
+		if err := ensureWeeklyMissionProgress(ctx, tx, accountID, md, now); err != nil {
+			return err
+		}
+		return ensureDailyFreeJewelShopStates(ctx, tx, accountID, md, now)
+	})
+}
+
+func ensureWeeklyMissionProgress(
+	ctx context.Context,
+	tx *gorm.DB,
+	accountID int64,
+	md *protocol.MasterDatabase,
+	now time.Time,
+) error {
+	if md.MissionMaster == nil {
+		return nil
+	}
+	periodKey := emWeeklyPeriodKey(now)
+	nowMs := now.UnixMilli()
+	for _, master := range md.MissionMaster.All() {
+		if master.Id <= 0 ||
+			master.MissionCategory != protocol.MissionCategories_Weekly ||
+			!masterWindowActive(master.StartDate, master.EndDate, now) {
+			continue
+		}
+		stages := emSortedStages(&master)
+		if len(stages) == 0 {
+			continue
+		}
+		firstStage := stages[0]
+
+		var existing struct {
+			ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
+		}
+		if err := tx.WithContext(ctx).Raw(
+			`SELECT protocol_object_id FROM mission_progress
+			 WHERE user_id = ? AND mission_master_id = ? AND period_key = ?`,
+			accountID, master.Id, periodKey,
+		).Scan(&existing).Error; err != nil {
+			return err
+		}
+		if existing.ProtocolObjectID > 0 {
+			continue
+		}
+
+		var permanent struct {
+			ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
+		}
+		if err := tx.WithContext(ctx).Raw(
+			`SELECT protocol_object_id FROM mission_progress
+			 WHERE user_id = ? AND mission_master_id = ? AND period_key = 'permanent'`,
+			accountID, master.Id,
+		).Scan(&permanent).Error; err != nil {
+			return err
+		}
+		if permanent.ProtocolObjectID > 0 {
+			if err := tx.WithContext(ctx).Exec(
+				`UPDATE mission_progress SET
+					period_key = ?,
+					target = ?,
+					current_stage_master_id = ?,
+					status = CASE WHEN progress >= ? THEN 2 ELSE 0 END,
+					completed_at = CASE WHEN progress >= ? THEN COALESCE(completed_at, ?) ELSE NULL END,
+					updated_at = ?,
+					revision = revision + 1
+				 WHERE user_id = ? AND mission_master_id = ? AND period_key = 'permanent'`,
+				periodKey, firstStage.StageGoalValue, firstStage.Id,
+				firstStage.StageGoalValue, firstStage.StageGoalValue, nowMs,
+				nowMs, accountID, master.Id,
+			).Error; err != nil {
+				return err
+			}
+			continue
+		}
+
+		protocolID, err := allocateProtocolObjectID(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := tx.WithContext(ctx).Exec(
+			`INSERT INTO mission_progress (
+				user_id, mission_master_id, period_key, progress, target, status,
+				unlocked_at, current_stage_master_id, protocol_object_id, updated_at, revision
+			) VALUES (?, ?, ?, 0, ?, 0, ?, ?, ?, ?, 1)
+			ON CONFLICT (user_id, mission_master_id, period_key) DO NOTHING`,
+			accountID, master.Id, periodKey, firstStage.StageGoalValue,
+			nowMs, firstStage.Id, protocolID, nowMs,
+		).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func ensureDailyFreeJewelShopStates(
+	ctx context.Context,
+	tx *gorm.DB,
+	accountID int64,
+	md *protocol.MasterDatabase,
+	now time.Time,
+) error {
+	if md.JewelShopItemMaster == nil {
+		return nil
+	}
+	period, err := resolveShopPurchasePeriod(protocol.ShopReplaceTypes_Daily, now)
+	if err != nil {
+		return err
+	}
+	nowMs := now.UnixMilli()
+	for _, master := range md.JewelShopItemMaster.All() {
+		if master.Id <= 0 ||
+			master.PurchaseLimit == nil || *master.PurchaseLimit <= 0 ||
+			master.ReplaceTypes == nil || *master.ReplaceTypes != protocol.ShopReplaceTypes_Daily ||
+			master.PurchaseType != protocol.ShopPurchaseTypes_Free ||
+			!jewelShopMasterActive(&master, now) {
+			continue
+		}
+
+		var state userJewelShopStateRecord
+		err := tx.WithContext(ctx).
+			Where("user_id = ? AND jewel_shop_item_master_id = ?", accountID, master.Id).
+			Take(&state).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			protocolID, err := allocateProtocolObjectID(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if err := tx.WithContext(ctx).Exec(
+				`INSERT INTO user_jewel_shop_states (
+					user_id, jewel_shop_item_master_id, protocol_object_id,
+					current_period_key, purchase_count, total_purchase_count,
+					repurchase_at, updated_at, revision
+				) VALUES (?, ?, ?, ?, 0, 0, ?, ?, 1)
+				ON CONFLICT (user_id, jewel_shop_item_master_id) DO NOTHING`,
+				accountID, master.Id, protocolID, period.PeriodKey,
+				period.RepurchaseAt, nowMs,
+			).Error; err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if state.CurrentPeriodKey == period.PeriodKey {
+			continue
+		}
+		purchaseCount := int32(0)
+		if state.RepurchaseAt != nil && *state.RepurchaseAt > nowMs {
+			purchaseCount = state.PurchaseCount
+		}
+		if err := tx.WithContext(ctx).Model(&userJewelShopStateRecord{}).
+			Where("user_id = ? AND jewel_shop_item_master_id = ?", accountID, master.Id).
+			Updates(map[string]any{
+				"current_period_key": period.PeriodKey,
+				"purchase_count":     purchaseCount,
+				"repurchase_at":      period.RepurchaseAt,
+				"updated_at":         nowMs,
+				"revision":           gorm.Expr("revision + 1"),
+			}).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func jewelShopMasterActive(master *protocol.JewelShopItemMaster, now time.Time) bool {
+	if master.StartDate != nil && !master.StartDate.IsZero() &&
+		now.Before(masterJSTInstant(*master.StartDate)) {
+		return false
+	}
+	if master.EndDate != nil && !master.EndDate.IsZero() &&
+		!now.Before(masterJSTInstant(*master.EndDate)) {
+		return false
+	}
+	return true
 }
 
 type snapshotCoreContext struct {
@@ -676,7 +902,7 @@ func (s *UserDataService) appendCharacterUserData(ctx context.Context, accountID
 	if err := s.appendCharacterLessons(ctx, accountID, characters, objects); err != nil {
 		return err
 	}
-	if err := s.appendCharacterMissions(ctx, accountID, objects); err != nil {
+	if err := s.appendCharacterMissions(ctx, accountID, characters, objects); err != nil {
 		return err
 	}
 	if err := s.appendLinkCharacters(ctx, accountID, objects); err != nil {
@@ -791,7 +1017,12 @@ func (s *UserDataService) appendCharacterLessons(ctx context.Context, accountID 
 	return nil
 }
 
-func (s *UserDataService) appendCharacterMissions(ctx context.Context, accountID int64, objects *[]protocol.IDataObjectUnion) error {
+func (s *UserDataService) appendCharacterMissions(
+	ctx context.Context,
+	accountID int64,
+	characters []snapshotCharacterRow,
+	objects *[]protocol.IDataObjectUnion,
+) error {
 	var rows []struct {
 		CharacterInstanceID      int64 `gorm:"column:character_instance_id"`
 		CharacterBaseMasterID    int64 `gorm:"column:character_base_master_id"`
@@ -854,8 +1085,107 @@ func (s *UserDataService) appendCharacterMissions(ctx context.Context, accountID
 		}
 		return keys[i].baseID < keys[j].baseID
 	})
+
+	md := s.c.masterDatabase()
+	var characterBases map[int64]protocol.CharacterBaseMaster
+	var categories map[int64]protocol.CharacterMissionCategoryLevelMaster
+	var stagesByID map[int64]*protocol.CharacterMissionStageMaster
+	var stagesByMission map[int64][]*protocol.CharacterMissionStageMaster
+	keyLevels := make(map[int64]int32)
+	for _, character := range characters {
+		if character.CharacterBaseMasterID > 0 &&
+			character.KeyMissionLevel > keyLevels[character.CharacterBaseMasterID] {
+			keyLevels[character.CharacterBaseMasterID] = character.KeyMissionLevel
+		}
+	}
+	if md != nil {
+		characterBases = make(map[int64]protocol.CharacterBaseMaster)
+		if md.CharacterBaseMaster != nil {
+			for _, master := range md.CharacterBaseMaster.All() {
+				if master.Id > 0 {
+					characterBases[master.Id] = master
+				}
+			}
+		}
+		categories = make(map[int64]protocol.CharacterMissionCategoryLevelMaster)
+		if md.CharacterMissionCategoryLevelMaster != nil {
+			for _, master := range md.CharacterMissionCategoryLevelMaster.All() {
+				if master.Id > 0 {
+					categories[master.Id] = master
+				}
+			}
+		}
+		stagesByID = make(map[int64]*protocol.CharacterMissionStageMaster)
+		stagesByMission = make(map[int64][]*protocol.CharacterMissionStageMaster)
+		if md.CharacterMissionMaster != nil {
+			for _, master := range md.CharacterMissionMaster.All() {
+				for _, stage := range master.Stages {
+					if stage == nil || stage.Id <= 0 || stage.CharacterMissionMasterId <= 0 {
+						continue
+					}
+					if _, ok := categories[stage.CharacterMissionCategoryLevelMasterId]; !ok {
+						continue
+					}
+					stagesByID[stage.Id] = stage
+					stagesByMission[stage.CharacterMissionMasterId] = append(
+						stagesByMission[stage.CharacterMissionMasterId],
+						stage,
+					)
+				}
+			}
+		}
+	}
+	now := s.c.Clock.NowUTC()
 	for _, key := range keys {
 		row := best[key]
+		if md != nil {
+			base, ok := characterBases[row.CharacterBaseMasterID]
+			if !ok || base.CharacterBaseType == protocol.CharacterBaseTypes_Collaboration {
+				continue
+			}
+			keyLevel, ok := keyLevels[row.CharacterBaseMasterID]
+			if !ok {
+				continue
+			}
+			stage, ok := stagesByID[row.CurrentStageMasterID]
+			if !ok || stage.CharacterMissionMasterId != row.CharacterMissionMasterID {
+				continue
+			}
+			category, ok := categories[stage.CharacterMissionCategoryLevelMasterId]
+			if !ok {
+				continue
+			}
+			supportsSense := base.Id != 401
+			if category.Level > keyLevel+1 {
+				unlockedCount := 0
+				hasFutureStage := false
+				for _, candidate := range stagesByMission[row.CharacterMissionMasterID] {
+					if !supportsSense && candidate.ExclusionNoSenseCharacter {
+						continue
+					}
+					candidateCategory, ok := categories[candidate.CharacterMissionCategoryLevelMasterId]
+					if !ok || candidateCategory.Level > keyLevel+1 {
+						continue
+					}
+					unlockedCount++
+					if candidate.StageOrder > row.RewardReceivedStageOrder {
+						hasFutureStage = true
+					}
+				}
+				if unlockedCount == 0 || hasFutureStage {
+					continue
+				}
+			}
+			if !category.StartDate.IsZero() && now.Before(masterJSTInstant(category.StartDate)) {
+				continue
+			}
+			if !category.EndDate.IsZero() && !now.Before(masterJSTInstant(category.EndDate)) {
+				continue
+			}
+			if !supportsSense && stage.ExclusionNoSenseCharacter {
+				continue
+			}
+		}
 		*objects = append(*objects, dataObjectUnion(96, &protocol.CharacterMission{
 			Id:                       row.ProtocolObjectID,
 			CharacterBaseMasterId:    row.CharacterBaseMasterID,
@@ -2093,32 +2423,27 @@ func (s *UserDataService) appendAdditionalProgressUserData(ctx context.Context, 
 		}))
 	}
 
-	var invitationMissions []struct {
-		ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
-		MissionMasterID  int64 `gorm:"column:mission_master_id"`
-		StageMasterID    int64 `gorm:"column:mission_stage_master_id"`
-		CurrentCount     int32 `gorm:"column:current_count"`
-		IsCleared        bool  `gorm:"column:is_cleared"`
-		IsRewardReceived bool  `gorm:"column:is_reward_received"`
-	}
-	if err := s.c.DB.WithContext(ctx).Raw(
-		`SELECT protocol_object_id, mission_master_id, mission_stage_master_id,
-		        current_count, is_cleared, is_reward_received
-		 FROM friend_invitation_mission_states
-		 WHERE user_id = ? ORDER BY mission_master_id`,
-		accountID,
-	).Scan(&invitationMissions).Error; err != nil {
+	var invitationState friendInvitationStateRecord
+	err := s.c.DB.WithContext(ctx).
+		Where("user_id = ?", accountID).
+		Take(&invitationState).Error
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	for _, mission := range invitationMissions {
-		*objects = append(*objects, dataObjectUnion(180, &protocol.FriendInvitationMission{
-			Id:                                   mission.ProtocolObjectID,
-			FriendInvitationMissionMasterId:      mission.MissionMasterID,
-			FriendInvitationMissionStageMasterId: mission.StageMasterID,
-			CurrentCount:                         mission.CurrentCount,
-			IsCleared:                            mission.IsCleared,
-			IsRewardReceived:                     mission.IsRewardReceived,
-		}))
+	if err == nil {
+		invitationMissions, err := s.c.buildFriendInvitationMissionObjects(
+			ctx,
+			s.c.DB,
+			accountID,
+			invitationState,
+			s.c.Clock.NowUTC(),
+		)
+		if err != nil {
+			return err
+		}
+		for _, mission := range invitationMissions {
+			*objects = append(*objects, dataObjectUnion(180, mission))
+		}
 	}
 
 	var multiRoom struct {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/core"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"gorm.io/gorm"
 )
@@ -361,10 +362,11 @@ func buildNewUserInitializationPlan(md *protocol.MasterDatabase, now time.Time) 
 			}
 			expires := int64(9223372036854775807)
 			if !row.EndDate.IsZero() {
-				if !now.Before(row.EndDate) {
+				endAt := masterJSTInstant(row.EndDate)
+				if !now.Before(endAt) {
 					continue
 				}
-				expires = row.EndDate.UnixMilli()
+				expires = endAt.UnixMilli()
 			}
 			plan.timeLimitedControlMasterID = row.Id
 			plan.timeLimitedControlExpires = expires
@@ -486,13 +488,24 @@ func isInitialPossession(unlockText string) bool {
 }
 
 func masterWindowActive(start, end time.Time, now time.Time) bool {
-	if !start.IsZero() && now.Before(start) {
+	if !start.IsZero() && now.Before(masterJSTInstant(start)) {
 		return false
 	}
-	if !end.IsZero() && !now.Before(end) {
+	if !end.IsZero() && !now.Before(masterJSTInstant(end)) {
 		return false
 	}
 	return true
+}
+
+func masterJSTInstant(value time.Time) time.Time {
+	if value.IsZero() {
+		return time.Time{}
+	}
+	return time.Date(
+		value.Year(), value.Month(), value.Day(),
+		value.Hour(), value.Minute(), value.Second(), value.Nanosecond(),
+		core.JST,
+	).UTC()
 }
 
 func ensureInitialCharacters(ctx context.Context, tx *gorm.DB, accountID, nowMs int64, plan newUserInitializationPlan) error {

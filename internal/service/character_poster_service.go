@@ -4023,7 +4023,7 @@ func (s *CharacterPosterService) reconcileCharacterMissionsInternal(
 
 	missionRows := make([]cpMissionRow, 0)
 	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Raw(`
-		SELECT m.id, m.user_id, m.character_instance_id, m.mission_master_id, m.progress,
+		SELECT m.user_id, m.character_instance_id, m.mission_master_id, m.progress,
 		       m.status, m.completed_at, m.current_stage_master_id, m.protocol_object_id,
 		       m.cleared_stage_order, m.reward_received_stage_order, m.completed_level,
 		       m.updated_at, m.revision,
@@ -4237,10 +4237,11 @@ func (s *CharacterPosterService) reconcileCharacterMissionsInternal(
 					SET progress = ?, status = ?, completed_at = ?, current_stage_master_id = ?,
 					    cleared_stage_order = ?, reward_received_stage_order = ?,
 					    completed_level = ?, updated_at = ?, revision = revision + 1
-					WHERE id = ?
+					WHERE character_instance_id = ? AND mission_master_id = ?
 				`, record.Progress, record.Status, record.CompletedAt, record.CurrentStageMasterID,
 					record.ClearedStageOrder, record.RewardReceivedStageOrder,
-					record.CompletedLevel, record.UpdatedAt, record.ID).Error; err != nil {
+					record.CompletedLevel, record.UpdatedAt,
+					record.CharacterInstanceID, record.MissionMasterID).Error; err != nil {
 					return nil, err
 				}
 			}
@@ -4262,11 +4263,12 @@ func (s *CharacterPosterService) reconcileCharacterMissionsInternal(
 					SET progress = ?, status = ?, completed_at = ?, current_stage_master_id = ?,
 					    cleared_stage_order = ?, reward_received_stage_order = ?,
 					    completed_level = ?, updated_at = ?, revision = revision + 1
-					WHERE id = ?
+					WHERE character_instance_id = ? AND mission_master_id = ?
 				`, duplicate.Progress, duplicate.Status, duplicate.CompletedAt,
 					duplicate.CurrentStageMasterID, duplicate.ClearedStageOrder,
 					duplicate.RewardReceivedStageOrder, duplicate.CompletedLevel,
-					duplicate.UpdatedAt, duplicate.ID).Error; err != nil {
+					duplicate.UpdatedAt,
+					duplicate.CharacterInstanceID, duplicate.MissionMasterID).Error; err != nil {
 					return nil, err
 				}
 			}
@@ -4293,7 +4295,7 @@ func (s *CharacterPosterService) loadMissionsForInstances(
 	if len(instanceIDs) == 0 {
 		return []cpMissionRow{}, nil
 	}
-	sql := `SELECT id, user_id, character_instance_id, mission_master_id, progress, status,
+	sql := `SELECT user_id, character_instance_id, mission_master_id, progress, status,
 	               completed_at, current_stage_master_id, protocol_object_id,
 	               cleared_stage_order, reward_received_stage_order, completed_level,
 	               updated_at, revision
@@ -4321,7 +4323,7 @@ func cpBestMissionByMaster(rows []cpMissionRow) map[int64]*cpMissionRow {
 				row.RewardReceivedStageOrder > current.RewardReceivedStageOrder) ||
 			(row.Progress == current.Progress &&
 				row.RewardReceivedStageOrder == current.RewardReceivedStageOrder &&
-				row.ID < current.ID) {
+				row.CharacterInstanceID < current.CharacterInstanceID) {
 			out[row.MissionMasterID] = row
 		}
 	}
@@ -4732,10 +4734,10 @@ func (s *CharacterPosterService) receiveAllCharacterMissionsInTx(
 				SET current_stage_master_id = ?, cleared_stage_order = ?,
 				    reward_received_stage_order = ?, completed_level = ?,
 				    updated_at = ?, revision = revision + 1
-				WHERE id = ?
+				WHERE character_instance_id = ? AND mission_master_id = ?
 			`, mission.CurrentStageMasterID, mission.ClearedStageOrder,
 				mission.RewardReceivedStageOrder, mission.CompletedLevel,
-				mission.UpdatedAt, mission.ID).Error; err != nil {
+				mission.UpdatedAt, mission.CharacterInstanceID, mission.MissionMasterID).Error; err != nil {
 				return nil, nil, err
 			}
 			advanced = true

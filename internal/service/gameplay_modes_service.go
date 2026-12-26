@@ -104,6 +104,7 @@ func gameplayMasterJstInstant(value time.Time) time.Time {
 	if value.IsZero() {
 		return time.Time{}
 	}
+	value = value.UTC()
 	return time.Date(
 		value.Year(), value.Month(), value.Day(), value.Hour(), value.Minute(), value.Second(), value.Nanosecond(),
 		core.JST,
@@ -2527,7 +2528,9 @@ func (s *GameplayModesService) GetLeagueTopMenuInformation(
 		participated := state != nil && (state.PlayCount > 0 || state.Score > 0)
 		groupRanking := int32(0)
 		var groupLowest *int32
-		borders := gameplayLeagueBorders{}
+		zeroRank := int32(0)
+		zeroScore := int64(0)
+		borders := gameplayLeagueBorders{UpScore: &zeroScore, UpRank: &zeroRank}
 		if state != nil && state.GroupID != nil && *state.GroupID > 0 {
 			enrollment := &gameplayLeagueEnrollment{
 				AccountID: state.AccountID, PublicUserID: state.PublicUserID,

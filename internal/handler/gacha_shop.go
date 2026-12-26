@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -63,10 +64,39 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		if !ok {
 			return
 		}
-		ctVal, _ := strconv.Atoi(c.Query("cardType"))
-		res, err := svc.GetGachaHistories(c.Request.Context(), p.AccountID, protocol.GachaCardTypes(ctVal))
+		ctVal, parseErr := strconv.Atoi(c.Query("cardType"))
+		cardType := protocol.GachaCardTypes(ctVal)
+		if parseErr != nil ||
+			(cardType != protocol.GachaCardTypes_Character && cardType != protocol.GachaCardTypes_Poster) {
+			writeGachaShopResult(
+				c,
+				http.StatusBadRequest,
+				[]*protocol.GachaHistoryResult{},
+				[]any{},
+				[]any{},
+				[]any{},
+				true,
+				false,
+			)
+			return
+		}
+		res, err := svc.GetGachaHistories(c.Request.Context(), p.AccountID, cardType)
 		if err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			statusCode := http.StatusInternalServerError
+			var rejected *service.GachaRejectedError
+			if errors.As(err, &rejected) {
+				statusCode = http.StatusBadRequest
+			}
+			writeGachaShopResult(
+				c,
+				statusCode,
+				[]*protocol.GachaHistoryResult{},
+				[]any{},
+				[]any{},
+				[]any{},
+				true,
+				false,
+			)
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
@@ -81,18 +111,23 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		id, err := strconv.ParseInt(c.Param("gachaMasterId"), 10, 64)
 		if err != nil || id <= 0 {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid gachaMasterId")
+			writeEmptySelectedThings(c, http.StatusBadRequest)
 			return
 		}
 		if q := c.Query("gachaMasterId"); q != "" {
 			if qid, err := strconv.ParseInt(q, 10, 64); err != nil || qid != id {
-				WriteFault(c, http.StatusBadRequest, 400, "mismatched gachaMasterId")
+				writeEmptySelectedThings(c, http.StatusBadRequest)
 				return
 			}
 		}
 		res, err := svc.GetGachaSelectedThings(c.Request.Context(), p.AccountID, id)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, err.Error())
+			statusCode := http.StatusInternalServerError
+			var rejected *service.GachaRejectedError
+			if errors.As(err, &rejected) {
+				statusCode = http.StatusBadRequest
+			}
+			writeEmptySelectedThings(c, statusCode)
 			return
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
@@ -269,7 +304,25 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 	})
 
 	s.POST("/GetOrRefreshMarket", func(c *gin.Context) {
-		WriteOK(c, svc.EmptyMarketResult(), []any{}, []any{}, []any{})
+		p, ok := MustPrincipal(c)
+		if !ok {
+			return
+		}
+		res, updates, err := svc.GetOrRefreshMarket(c.Request.Context(), p.AccountID)
+		if err != nil {
+			writeGachaShopResult(
+				c,
+				http.StatusInternalServerError,
+				svc.EmptyMarketResult(),
+				[]any{},
+				[]any{},
+				[]any{},
+				false,
+				false,
+			)
+			return
+		}
+		WriteOK(c, res, updates, []any{}, []any{})
 	})
 
 	s.POST("/ViewPage", func(c *gin.Context) {
@@ -283,11 +336,16 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		payload, err := apiwire.ReadRequest[protocol.UpdateLastViewedAtPayload](c)
 		if err != nil {
-			WriteFault(c, http.StatusBadRequest, 400, "invalid payload")
+			writeBooleanFailure(c, http.StatusBadRequest)
 			return
 		}
 		if err := svc.UpdateShopLastViewedAt(c.Request.Context(), p.AccountID, payload); err != nil {
-			WriteFault(c, http.StatusInternalServerError, 500, err.Error())
+			statusCode := http.StatusInternalServerError
+			var rejected *service.ShopRejectedError
+			if errors.As(err, &rejected) {
+				statusCode = http.StatusBadRequest
+			}
+			writeBooleanFailure(c, statusCode)
 			return
 		}
 		WriteOK(c, &protocol.BooleanResult{IsSuccess: true}, []any{}, []any{}, []any{})
@@ -351,4 +409,47 @@ func RegisterGachaShopRoutes(r *gin.Engine, svc *service.Container) {
 		}
 		WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, true)
 	})
+}
+
+func writeGachaShopResult(
+	c *gin.Context,
+	statusCode int,
+	payload, updates, deletes, effects any,
+	compressPayload, compressUpdates bool,
+) {
+	_ = apiwire.Result{
+		StatusCode:      statusCode,
+		Payload:         payload,
+		Updates:         updates,
+		Deletes:         deletes,
+		Effects:         effects,
+		CompressPayload: compressPayload,
+		CompressUpdates: compressUpdates,
+	}.Write(c)
+}
+
+func writeEmptySelectedThings(c *gin.Context, statusCode int) {
+	writeGachaShopResult(
+		c,
+		statusCode,
+		&protocol.GachaSelectedThingsResult{SelectedGachaThingIds: []int64{}},
+		[]any{},
+		[]any{},
+		[]any{},
+		true,
+		false,
+	)
+}
+
+func writeBooleanFailure(c *gin.Context, statusCode int) {
+	writeGachaShopResult(
+		c,
+		statusCode,
+		&protocol.BooleanResult{IsSuccess: false},
+		[]any{},
+		[]any{},
+		[]any{},
+		false,
+		false,
+	)
 }
