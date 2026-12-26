@@ -6,3 +6,5 @@
 config.yaml
 .env
 .DS_Store
+
+__pycache__/
