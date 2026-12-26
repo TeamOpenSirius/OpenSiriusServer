@@ -10,7 +10,7 @@ An unofficial open-source Go core server implementation for *World Dai Star: Yum
 OpenSirius Server is a Go-based game server research project intended for protocol analysis, data structure research, backend implementation, and archival compatibility study. It can run standalone (`cmd/server`) or be imported as a Go library (`pkg/...`) by downstream deployments that add proprietary administration, account-migration gates, or platform integrations.
 
 > [!IMPORTANT]
-> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation (currently **221 / 247** automated HTTP differential cases passing across Batches 1–5, including **30 / 30** `/api/data/user` union tags, **93 / 93** functional parity on Batch 4, and all **229 / 229** `mastermemory.db` tables). Some edge-case validations and realtime behaviors are still being hardened.
+> This project is not an official server and does not claim to fully reproduce the official online service. The Go server is actively verified via live differential testing against the reference C# implementation (currently **296 / 336** automated HTTP differential cases passing across Batches 1–6 — including **100%** on Batch 1 [5/5], Batch 3 [24/24], and Batch 4 [93/93], **30 / 30** `/api/data/user` union tags, and all **229 / 229** `mastermemory.db` tables). All 3 MagicGonion realtime hubs (`ICommonHub`, `ICircleHub`, `IMultiLiveHub`) have completed 1:1 C# parity audits. Stateful gameplay edge cases are being hardened via Batch 6+.
 
 ## Features
 
@@ -47,7 +47,7 @@ Status legend:
 | Episodes & Comics | `/api/Episodes/*`, `/api/Comics/*` | `✅` | 5 route bindings; episode details/read/read-all & comic read |
 | Circles & Friends | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `🟡` | 65 route bindings; circle CRUD/chat/invitations, friend requests & favorites |
 | Photos | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `✅` | 28 route bindings; photo generation, album, favorites, frames & asset serving |
-| Realtime Hubs (MagicGonion) | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `🟡` | 31 hub methods backed by `MagicGonion` (verified against C# `MagicOnion.Client 7.0.6`) |
+| Realtime Hubs (MagicGonion) | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `✅` | 31 hub methods backed by `MagicGonion` (1:1 C# parity audit completed; verified against C# `MagicOnion.Client 7.0.6`) |
 
 ## Project Structure
 

@@ -3,6 +3,7 @@ package realtime
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -134,11 +135,15 @@ type multiLiveRoom struct {
 	roundNumber         int32
 	version             uint64
 	activeMatchID       int64
+	expectedResultCount int32
 	selectedMusicID     int64
 	goalDifficulty      protocol.TeamChallengeDifficultyTypes
 	goal                *multiLiveGoal
 	barriers            map[multiLiveBarrierKey]*multiLiveBarrier
 	createdAt           time.Time
+	updatedAt           time.Time
+	musicDeadlineSeq    uint64
+	musicDeadlineAt     time.Time
 	goGameNotified      bool
 	beforeGameNotified  bool
 	playNotified        bool
@@ -148,12 +153,15 @@ type multiLiveRoom struct {
 
 type multiLiveMember struct {
 	connID                string
+	accountID             int64
 	user                  *protocol.MultiLiveUser
 	hasSelectedMusic      bool
 	hasSelectedDifficulty bool
 	resultSubmitted       bool
 	maxCombo              int
 	timingCounts          map[protocol.TimingTypes]int
+	lastStampAt           time.Time
+	lastSyncAt            time.Time
 }
 
 func newMultiLiveRoom(
@@ -176,7 +184,18 @@ func newMultiLiveRoom(
 		version:             1,
 		barriers:            make(map[multiLiveBarrierKey]*multiLiveBarrier),
 		createdAt:           now,
+		updatedAt:           now,
 	}
+}
+
+func (r *multiLiveRoom) touch(now time.Time) {
+	r.updatedAt = now
+	r.version++
+}
+
+func (r *multiLiveRoom) clearMusicDeadline() {
+	r.musicDeadlineSeq++
+	r.musicDeadlineAt = time.Time{}
 }
 
 func (r *multiLiveRoom) canExecute(operation multiLiveRoomOperation) bool {
@@ -411,8 +430,38 @@ func (r *multiLiveRoom) arriveBarrier(
 	memberID int32,
 	expected []int32,
 ) multiLiveBarrierSnapshot {
-	r.synchronizeBarrier(stage, expected)
-	state := r.barriers[multiLiveBarrierKey{round: r.roundNumber, stage: stage}]
+	return r.arriveBarrierForRound(r.roundNumber, stage, memberID, expected)
+}
+
+func (r *multiLiveRoom) arriveBarrierForRound(
+	round int32,
+	stage multiLiveBarrierStage,
+	memberID int32,
+	expected []int32,
+) multiLiveBarrierSnapshot {
+	key := multiLiveBarrierKey{round: round, stage: stage}
+	state, exists := r.barriers[key]
+	if !exists {
+		state = &multiLiveBarrier{
+			expected: make(map[int32]struct{}),
+			arrived:  make(map[int32]struct{}),
+		}
+		r.barriers[key] = state
+	}
+	expectedSet := make(map[int32]struct{}, len(expected))
+	for _, id := range expected {
+		if id > 0 {
+			expectedSet[id] = struct{}{}
+		}
+	}
+	if len(expectedSet) > 0 {
+		state.expected = expectedSet
+		for id := range state.arrived {
+			if _, exists := expectedSet[id]; !exists {
+				delete(state.arrived, id)
+			}
+		}
+	}
 	if _, exists := state.expected[memberID]; exists {
 		state.arrived[memberID] = struct{}{}
 	}
@@ -517,6 +566,7 @@ func (r *multiLiveRoom) resetMusicSelection() {
 	r.phase = multiLivePhaseRecruiting
 	r.version++
 	r.resetBarriers()
+	r.clearMusicDeadline()
 }
 
 func (r *multiLiveRoom) resetForContinue() {
@@ -548,6 +598,7 @@ func (r *multiLiveRoom) resetForContinue() {
 	r.playNotified = false
 	r.resultsNotified = false
 	r.teamSessionNotified = false
+	r.clearMusicDeadline()
 }
 
 func cloneMultiLiveUser(user *protocol.MultiLiveUser) *protocol.MultiLiveUser {
@@ -686,11 +737,10 @@ func (h *MultiLiveHub) allowedMusicIDs(liveSettingMasterID int64) ([]int64, bool
 	if master == nil || master.MusicMaster == nil || master.LiveMaster == nil {
 		return nil, false
 	}
-	if master.LiveSettingMaster == nil {
-		return nil, true
-	}
-	if _, exists := master.LiveSettingMaster.Find(liveSettingMasterID); !exists {
-		return nil, true
+	if master.LiveSettingMaster != nil {
+		if _, exists := master.LiveSettingMaster.Find(liveSettingMasterID); !exists {
+			return []int64{}, true
+		}
 	}
 
 	playable := make(map[int64]struct{})
@@ -761,6 +811,7 @@ func (h *MultiLiveHub) lotTeamChallengeGoal(
 
 type multiLiveMatchMemberSnapshot struct {
 	memberID              int32
+	accountID             *int64
 	user                  *protocol.MultiLiveUser
 	hasSelectedMusic      bool
 	hasSelectedDifficulty bool
@@ -771,6 +822,7 @@ type multiLiveMatchSnapshot struct {
 	hallType            protocol.MultiLiveHallType
 	liveSettingMasterID int64
 	isPrivate           bool
+	hostAccountID       *int64
 	hostMemberID        int32
 	roundNumber         int32
 	members             []multiLiveMatchMemberSnapshot
@@ -779,10 +831,18 @@ type multiLiveMatchSnapshot struct {
 func (r *multiLiveRoom) matchSnapshot() multiLiveMatchSnapshot {
 	ids := r.memberIDs()
 	members := make([]multiLiveMatchMemberSnapshot, 0, len(ids))
+	var hostAccountID *int64
 	for _, id := range ids {
 		member := r.members[id]
+		if member.accountID > 0 {
+			accID := member.accountID
+			if id == r.hostMemberID {
+				hostAccountID = &accID
+			}
+		}
 		members = append(members, multiLiveMatchMemberSnapshot{
 			memberID:              id,
+			accountID:             accountIDPtr(member.accountID),
 			user:                  cloneMultiLiveUser(member.user),
 			hasSelectedMusic:      member.hasSelectedMusic,
 			hasSelectedDifficulty: member.hasSelectedDifficulty,
@@ -793,10 +853,19 @@ func (r *multiLiveRoom) matchSnapshot() multiLiveMatchSnapshot {
 		hallType:            r.hallType,
 		liveSettingMasterID: r.liveSettingMasterID,
 		isPrivate:           r.isPrivate,
+		hostAccountID:       hostAccountID,
 		hostMemberID:        r.hostMemberID,
 		roundNumber:         r.roundNumber,
 		members:             members,
 	}
+}
+
+func accountIDPtr(accountID int64) *int64 {
+	if accountID <= 0 {
+		return nil
+	}
+	value := accountID
+	return &value
 }
 
 func (h *MultiLiveHub) databaseAvailable() bool {
@@ -832,6 +901,7 @@ func (h *MultiLiveHub) createMatchRecord(
 		HallType:                    int32(snapshot.hallType),
 		LiveSettingMasterID:         snapshot.liveSettingMasterID,
 		IsPrivate:                   snapshot.isPrivate,
+		HostAccountID:               snapshot.hostAccountID,
 		SelectedMusicID:             selectedMusicID,
 		TeamChallengeGoalDifficulty: goalDifficulty,
 		MemberCount:                 int32(len(snapshot.members)),
@@ -845,6 +915,7 @@ func (h *MultiLiveHub) createMatchRecord(
 	for _, member := range snapshot.members {
 		leader := member.user.LeaderCharacter
 		record := multiLiveMatchMemberRecord{
+			AccountID:            member.accountID,
 			HashUserID:           member.user.HashUserId,
 			UserName:             member.user.UserName,
 			UserNamePlateColorID: member.user.UserNamePlateColorId,
@@ -922,13 +993,14 @@ func (h *MultiLiveHub) startMatchRecord(ctx context.Context, matchID int64) erro
 		return nil
 	}
 	now := h.nowMillis()
+	deadlineMs := now + 15*60*1000
 	result := h.svc.DB.WithContext(ctx).
 		Model(&multiLiveMatchRecord{}).
 		Where("id = ? AND status = ?", matchID, 0).
 		Updates(map[string]any{
 			"status":             1,
 			"started_at":         now,
-			"result_deadline_at": now + 15*60*1000,
+			"result_deadline_at": deadlineMs,
 			"updated_at":         now,
 		})
 	if result.Error != nil {
@@ -993,74 +1065,78 @@ func (h *MultiLiveHub) submitMatchMemberResult(
 		if err := tx.Where("match_id = ? AND member_id = ?", matchID, memberID).First(&member).Error; err != nil {
 			return err
 		}
+		alreadySubmitted := false
 		if member.ResultSubmittedAt != nil {
 			if member.ResultSubmissionKey != nil && *member.ResultSubmissionKey == submissionKey {
-				return nil
+				alreadySubmitted = true
+			} else {
+				return fmt.Errorf("MultiLive member result conflicts with an existing submission")
 			}
-			return fmt.Errorf("MultiLive member result conflicts with an existing submission")
 		}
 
-		var keyCount int64
-		if err := tx.Model(&multiLiveMatchMemberRecord{}).
-			Where("result_submission_key = ? AND NOT (match_id = ? AND member_id = ?)", submissionKey, matchID, memberID).
-			Count(&keyCount).Error; err != nil {
-			return err
-		}
-		if keyCount > 0 {
-			return fmt.Errorf("MultiLive result submission key is already owned")
-		}
-
-		updates := map[string]any{
-			"score":                 score,
-			"clear_lamp":            int32(clearLamp),
-			"max_combo":             maxCombo,
-			"is_exit_game":          true,
-			"result_submission_key": submissionKey,
-			"result_submitted_at":   now,
-			"updated_at":            now,
-		}
-		if err := tx.Model(&multiLiveMatchMemberRecord{}).
-			Where("match_id = ? AND member_id = ?", matchID, memberID).
-			Updates(updates).Error; err != nil {
-			return err
-		}
-
-		for timingType, count := range timingCounts {
-			var existing multiLiveMatchTimingCountRecord
-			err := tx.Where(
-				"match_id = ? AND member_id = ? AND timing_type = ?",
-				matchID,
-				memberID,
-				int32(timingType),
-			).First(&existing).Error
-			switch {
-			case errors.Is(err, gorm.ErrRecordNotFound):
-				record := multiLiveMatchTimingCountRecord{
-					MatchID:     matchID,
-					MemberID:    memberID,
-					TimingType:  int32(timingType),
-					TimingCount: int32(count),
-				}
-				if err := tx.Create(&record).Error; err != nil {
-					return err
-				}
-			case err != nil:
+		if !alreadySubmitted {
+			var keyCount int64
+			if err := tx.Model(&multiLiveMatchMemberRecord{}).
+				Where("result_submission_key = ? AND NOT (match_id = ? AND member_id = ?)", submissionKey, matchID, memberID).
+				Count(&keyCount).Error; err != nil {
 				return err
-			default:
-				if err := tx.Model(&existing).Update("timing_count", count).Error; err != nil {
+			}
+			if keyCount > 0 {
+				return fmt.Errorf("MultiLive result submission key is already owned")
+			}
+
+			updates := map[string]any{
+				"score":                 score,
+				"clear_lamp":            int32(clearLamp),
+				"max_combo":             maxCombo,
+				"is_exit_game":          true,
+				"result_submission_key": submissionKey,
+				"result_submitted_at":   now,
+				"updated_at":            now,
+			}
+			if err := tx.Model(&multiLiveMatchMemberRecord{}).
+				Where("match_id = ? AND member_id = ?", matchID, memberID).
+				Updates(updates).Error; err != nil {
+				return err
+			}
+
+			for timingType, count := range timingCounts {
+				var existing multiLiveMatchTimingCountRecord
+				err := tx.Where(
+					"match_id = ? AND member_id = ? AND timing_type = ?",
+					matchID,
+					memberID,
+					int32(timingType),
+				).First(&existing).Error
+				switch {
+				case errors.Is(err, gorm.ErrRecordNotFound):
+					record := multiLiveMatchTimingCountRecord{
+						MatchID:     matchID,
+						MemberID:    memberID,
+						TimingType:  int32(timingType),
+						TimingCount: int32(count),
+					}
+					if err := tx.Create(&record).Error; err != nil {
+						return err
+					}
+				case err != nil:
 					return err
+				default:
+					if err := tx.Model(&existing).Update("timing_count", count).Error; err != nil {
+						return err
+					}
 				}
 			}
 		}
 
-		received := match.ReceivedResultCount + 1
-		if received > match.ExpectedResultCount {
-			received = match.ExpectedResultCount
+		if alreadySubmitted {
+			return nil
 		}
+		receivedExpr := gorm.Expr("LEAST(received_result_count + 1, expected_result_count)")
 		return tx.Model(&multiLiveMatchRecord{}).
 			Where("id = ?", matchID).
 			Updates(map[string]any{
-				"received_result_count": received,
+				"received_result_count": receivedExpr,
 				"status":                2,
 				"updated_at":            now,
 			}).Error
@@ -1116,18 +1192,22 @@ func (h *MultiLiveHub) markFinalResultEntered(
 	ctx context.Context,
 	matchID int64,
 	memberID int32,
-) error {
+) (bool, error) {
 	if !h.databaseAvailable() || matchID <= 0 {
-		return nil
+		return true, nil
 	}
 	now := h.nowMillis()
-	return h.svc.DB.WithContext(ctx).
+	updated := h.svc.DB.WithContext(ctx).
 		Model(&multiLiveMatchMemberRecord{}).
 		Where("match_id = ? AND member_id = ?", matchID, memberID).
 		Updates(map[string]any{
 			"final_result_entered_at": gorm.Expr("COALESCE(final_result_entered_at, ?)", now),
 			"updated_at":              now,
-		}).Error
+		})
+	if updated.Error != nil {
+		return false, updated.Error
+	}
+	return updated.RowsAffected == 1, nil
 }
 
 func (h *MultiLiveHub) setMVPMembers(
@@ -1296,6 +1376,292 @@ func resultSubmissionKey(
 func validMusicDifficulty(difficulty protocol.MusicDifficulties) bool {
 	return difficulty >= protocol.MusicDifficulties_Normal &&
 		difficulty <= protocol.MusicDifficulties_Olivier
+}
+
+func (h *MultiLiveHub) isDifficultyAllowed(
+	ctx context.Context,
+	accountID int64,
+	musicMasterID int64,
+	difficulty protocol.MusicDifficulties,
+) (bool, error) {
+	if difficulty != protocol.MusicDifficulties_Stella {
+		return true, nil
+	}
+	if musicMasterID <= 0 || accountID <= 0 {
+		return false, nil
+	}
+	if !h.databaseAvailable() {
+		return true, nil
+	}
+
+	var releasedCount int64
+	if err := h.svc.DB.WithContext(ctx).
+		Table("music_states").
+		Where("user_id = ? AND olivier_release_status >= ?", accountID, int32(protocol.OlivierReleaseStatuses_Released)).
+		Distinct("music_master_id").
+		Count(&releasedCount).Error; err != nil {
+		return false, err
+	}
+	if releasedCount >= 20 {
+		return true, nil
+	}
+
+	var count int64
+	if err := h.svc.DB.WithContext(ctx).
+		Table("music_states").
+		Where(
+			"user_id = ? AND music_master_id = ? AND (stella_released = ? OR olivier_release_status >= ?)",
+			accountID,
+			musicMasterID,
+			true,
+			int32(protocol.OlivierReleaseStatuses_Released),
+		).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (h *MultiLiveHub) activeMultiLiveRestriction(
+	ctx context.Context,
+	accountID int64,
+) (time.Time, bool, error) {
+	if !h.databaseAvailable() || accountID <= 0 {
+		return time.Time{}, false, nil
+	}
+	nowMs := h.nowMillis()
+	var restrictedUntil int64
+	err := h.svc.DB.WithContext(ctx).
+		Table("realtime_multi_live_restrictions").
+		Select("restricted_until").
+		Where("account_id = ? AND restricted_until > ?", accountID, nowMs).
+		Order("restricted_until DESC").
+		Limit(1).
+		Row().Scan(&restrictedUntil)
+	if err != nil {
+		return time.Time{}, false, nil
+	}
+	return time.UnixMilli(restrictedUntil).UTC(), true, nil
+}
+
+func (h *MultiLiveHub) hasPendingInvitation(
+	ctx context.Context,
+	hallID string,
+	accountID int64,
+) (bool, error) {
+	if !h.databaseAvailable() || accountID <= 0 {
+		return false, nil
+	}
+	nowMs := h.nowMillis()
+	var count int64
+	err := h.svc.DB.WithContext(ctx).
+		Table("realtime_multi_live_invitations").
+		Where(
+			"recipient_account_id = ? AND hall_id = ? AND status = ? AND expires_at > ?",
+			accountID,
+			hallID,
+			multiLiveInvitationPending,
+			nowMs,
+		).
+		Count(&count).Error
+	return count > 0, err
+}
+
+func (h *MultiLiveHub) acceptPendingInvitationsForHall(
+	ctx context.Context,
+	hallID string,
+	accountID int64,
+) {
+	if !h.databaseAvailable() || accountID <= 0 {
+		return
+	}
+	nowMs := h.nowMillis()
+	_ = h.svc.DB.WithContext(ctx).Exec(`
+		UPDATE realtime_multi_live_invitations
+		SET status = ?, handled_at = ?, updated_at = ?
+		WHERE recipient_account_id = ? AND hall_id = ? AND status = ? AND expires_at > ?
+	`, multiLiveInvitationAccepted, nowMs, nowMs, accountID, hallID, multiLiveInvitationPending, nowMs).Error
+}
+
+func (h *MultiLiveHub) cancelHostInvitationsForHall(
+	ctx context.Context,
+	hallID string,
+	senderAccountID int64,
+) {
+	if !h.databaseAvailable() || senderAccountID <= 0 {
+		return
+	}
+	nowMs := h.nowMillis()
+	_ = h.svc.DB.WithContext(ctx).Exec(`
+		UPDATE realtime_multi_live_invitations
+		SET status = ?, handled_at = ?, updated_at = ?
+		WHERE hall_id = ? AND sender_account_id = ? AND status = ?
+	`, multiLiveInvitationCancelled, nowMs, nowMs, hallID, senderAccountID, multiLiveInvitationPending).Error
+}
+
+type multiLiveSenderProfile struct {
+	AccountID              int64
+	HashUserID             string
+	DisplayName            string
+	CharacterMasterID      int64
+	DisplayAwakeningStatus bool
+	PlayerRank             int32
+	TrophyMasterID1        *int64
+	TrophyMasterID2        *int64
+	TrophyMasterID3        *int64
+	IconFrameMasterID      int64
+}
+
+func (h *MultiLiveHub) loadSenderProfile(ctx context.Context, accountID int64) (*multiLiveSenderProfile, error) {
+	var row struct {
+		UserID                 int64  `gorm:"column:user_id"`
+		HashUserID             string `gorm:"column:hash_user_id"`
+		DisplayName            string `gorm:"column:display_name"`
+		PlayerRank             int32  `gorm:"column:player_rank"`
+		MainUCharacterID       int64  `gorm:"column:main_u_character_id"`
+		TrophyMasterID1        *int64 `gorm:"column:trophy_master_id"`
+		TrophyMasterID2        *int64 `gorm:"column:trophy_master_id_2"`
+		TrophyMasterID3        *int64 `gorm:"column:trophy_master_id_3"`
+		IconFrameMasterID      *int64 `gorm:"column:icon_frame_master_id"`
+		CharacterMasterID      *int64 `gorm:"column:character_master_id"`
+		DisplayAwakeningStatus *bool  `gorm:"column:display_awakening_status"`
+	}
+	err := h.svc.DB.WithContext(ctx).Raw(`
+		SELECT p.user_id, p.hash_user_id, p.display_name, p.player_rank, p.main_u_character_id,
+		       p.trophy_master_id, p.trophy_master_id_2, p.trophy_master_id_3, p.icon_frame_master_id,
+		       c.character_master_id, c.display_awakening_status
+		FROM user_profiles p
+		LEFT JOIN character_instances c ON c.id = p.main_u_character_id AND c.user_id = p.user_id
+		WHERE p.user_id = ?
+	`, accountID).Scan(&row).Error
+	if err != nil {
+		return nil, err
+	}
+	if row.UserID == 0 {
+		return nil, fmt.Errorf("MultiLive sender profile not found")
+	}
+	profile := &multiLiveSenderProfile{
+		AccountID:         row.UserID,
+		HashUserID:        row.HashUserID,
+		DisplayName:       row.DisplayName,
+		PlayerRank:        row.PlayerRank,
+		TrophyMasterID1:   row.TrophyMasterID1,
+		TrophyMasterID2:   row.TrophyMasterID2,
+		TrophyMasterID3:   row.TrophyMasterID3,
+		IconFrameMasterID: 190001,
+	}
+	if row.CharacterMasterID != nil {
+		profile.CharacterMasterID = *row.CharacterMasterID
+	}
+	if row.DisplayAwakeningStatus != nil {
+		profile.DisplayAwakeningStatus = *row.DisplayAwakeningStatus
+	}
+	if row.IconFrameMasterID != nil {
+		profile.IconFrameMasterID = *row.IconFrameMasterID
+	}
+	return profile, nil
+}
+
+func (h *MultiLiveHub) createFriendInvitations(
+	ctx context.Context,
+	sender *multiLiveSenderProfile,
+	roomHallID string,
+	roomHallType protocol.MultiLiveHallType,
+	memberCount int,
+	friendUserIDs []string,
+) error {
+	nowMs := h.nowMillis()
+	expiresMs := nowMs + 120*1000
+	multiLiveType := int32(protocol.MultiLiveTypes_Default)
+	if roomHallType == protocol.MultiLiveHallType_TeamChallenge {
+		multiLiveType = int32(protocol.MultiLiveTypes_TeamChallenge)
+	}
+
+	trimmed := make([]string, 0, len(friendUserIDs))
+	seenIDs := make(map[string]struct{}, len(friendUserIDs))
+	for _, raw := range friendUserIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, exists := seenIDs[id]; exists {
+			continue
+		}
+		seenIDs[id] = struct{}{}
+		trimmed = append(trimmed, id)
+		if len(trimmed) >= 100 {
+			break
+		}
+	}
+
+	type recipientRow struct {
+		AccountID    int64  `gorm:"column:account_id"`
+		PublicUserID int64  `gorm:"column:public_user_id"`
+		HashUserID   string `gorm:"column:hash_user_id"`
+		DisplayName  string `gorm:"column:display_name"`
+	}
+	recipientsByAccount := make(map[int64]recipientRow)
+	if len(trimmed) > 0 {
+		var rows []recipientRow
+		if err := h.svc.DB.WithContext(ctx).Raw(`
+			SELECT a.id AS account_id, a.public_user_id, p.hash_user_id, p.display_name
+			FROM social_friendships f
+			JOIN auth_accounts a ON a.id = CASE
+				WHEN f.lower_user_id = ? THEN f.higher_user_id
+				ELSE f.lower_user_id
+			END
+			JOIN user_profiles p ON p.user_id = a.id
+			WHERE (f.lower_user_id = ? OR f.higher_user_id = ?)
+			  AND f.status = 2
+			  AND (p.hash_user_id IN ? OR CAST(a.public_user_id AS TEXT) IN ?)
+		`, sender.AccountID, sender.AccountID, sender.AccountID, trimmed, trimmed).Scan(&rows).Error; err != nil {
+			return err
+		}
+		for _, row := range rows {
+			recipientsByAccount[row.AccountID] = row
+		}
+	}
+
+	for _, recipient := range recipientsByAccount {
+		inviteIDBytes := make([]byte, 16)
+		_, _ = rand.Read(inviteIDBytes)
+		inviteID := "mli_" + hex.EncodeToString(inviteIDBytes)
+		result := h.svc.DB.WithContext(ctx).Exec(`
+			INSERT INTO realtime_multi_live_invitations (
+				invite_id, recipient_account_id, sender_account_id, sender_hash_user_id,
+				sender_name, character_master_id, display_awakening_status, player_rank,
+				trophy_master_id_1, trophy_master_id_2, trophy_master_id_3,
+				multi_live_type, hall_id, member_count_snapshot, icon_frame_master_id,
+				status, invited_at, expires_at, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT DO NOTHING
+		`,
+			inviteID,
+			recipient.AccountID,
+			sender.AccountID,
+			sender.HashUserID,
+			sender.DisplayName,
+			sender.CharacterMasterID,
+			sender.DisplayAwakeningStatus,
+			sender.PlayerRank,
+			sender.TrophyMasterID1,
+			sender.TrophyMasterID2,
+			sender.TrophyMasterID3,
+			multiLiveType,
+			roomHallID,
+			clampInt(memberCount, 0, 4),
+			sender.IconFrameMasterID,
+			multiLiveInvitationPending,
+			nowMs,
+			expiresMs,
+			nowMs,
+			nowMs,
+		)
+		if result.Error != nil {
+			return result.Error
+		}
+	}
+	return nil
 }
 
 func validTeamChallengeDifficulty(difficulty protocol.TeamChallengeDifficultyTypes) bool {

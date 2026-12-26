@@ -276,12 +276,12 @@ const (
 
 type CircleDonationSettlement struct {
 	Result         *protocol.DonateSupportCompanyResult
-	UpdatedObjects []any
+	UpdatedObjects []protocol.IDataObjectUnion
 }
 
 type FriendInvitationMutationResult struct {
 	Result         *protocol.BooleanResult
-	UpdatedObjects []any
+	UpdatedObjects []protocol.IDataObjectUnion
 }
 
 func (c *Container) withSerializableTx(ctx context.Context, fn func(*gorm.DB) error) error {
@@ -3338,7 +3338,7 @@ func (c *Container) DonateCircleSupportCompany(
 	userID int64,
 	payload protocol.DonateSupportLevelLimitPayload,
 ) (*CircleDonationSettlement, error) {
-	buildResult := func(status protocol.CircleDonateSupportCompanyResult, updates []any) (*CircleDonationSettlement, error) {
+	buildResult := func(status protocol.CircleDonateSupportCompanyResult, updates []protocol.IDataObjectUnion) (*CircleDonationSettlement, error) {
 		myCircle, err := c.GetMyCircleInfo(ctx, userID)
 		if err != nil {
 			return nil, err
@@ -3402,7 +3402,7 @@ func (c *Container) DonateCircleSupportCompany(
 	nowTime := c.Clock.NowUTC()
 	nowMs := nowTime.UnixMilli()
 	status := protocol.CircleDonateSupportCompanyResult_Error
-	updates := make([]any, 0)
+	updates := make([]protocol.IDataObjectUnion, 0)
 	rollbackDonation := errors.New("circle donation rejected")
 	err := c.WithTx(ctx, func(tx *gorm.DB) error {
 		member, circle, err := c.findCircleMembership(ctx, tx, userID)
@@ -3624,7 +3624,7 @@ func (c *Container) DonateCircleSupportCompany(
 			if err != nil {
 				return err
 			}
-			updates = append(updates, currency)
+			updates = append(updates, protocol.IDataObjectUnion{Key: 128, Value: currency})
 		}
 		itemIDs := make([]int64, 0, len(itemTotals))
 		for itemID := range itemTotals {
@@ -3639,11 +3639,11 @@ func (c *Container) DonateCircleSupportCompany(
 			`, userID, int32(protocol.ThingTypes_Item), itemID).Scan(&quantity).Error; err != nil {
 				return err
 			}
-			updates = append(updates, &protocol.Item{
+			updates = append(updates, protocol.IDataObjectUnion{Key: 27, Value: &protocol.Item{
 				Id:           itemID,
 				ItemMasterId: itemID,
 				Stock:        int32(quantity),
-			})
+			}})
 		}
 		if exceeded {
 			status = protocol.CircleDonateSupportCompanyResult_ExceededQuantityReturned
@@ -3833,7 +3833,7 @@ func (c *Container) ReceiveCircleTheaterStamina(
 	ctx context.Context,
 	userID int64,
 	requestID string,
-) (*protocol.BooleanResult, []any, error) {
+) (*protocol.BooleanResult, []protocol.IDataObjectUnion, error) {
 	const (
 		maximumAccumulatedStamina = int64(300)
 		staminaSystemLimit        = int32(3000)
@@ -3844,7 +3844,7 @@ func (c *Container) ReceiveCircleTheaterStamina(
 		theaterStaminaOperation   = "circle.receive-theater-stamina"
 	)
 	if userID <= 0 {
-		return &protocol.BooleanResult{IsSuccess: false}, []any{}, nil
+		return &protocol.BooleanResult{IsSuccess: false}, []protocol.IDataObjectUnion{}, nil
 	}
 	nowMs := c.Clock.NowUTC().UnixMilli()
 	requestKey := ""
@@ -4109,14 +4109,14 @@ func (c *Container) ReceiveCircleTheaterStamina(
 		if err != nil {
 			return nil, nil, err
 		}
-		return result, []any{user}, nil
+		return result, []protocol.IDataObjectUnion{{Key: 0, Value: user}}, nil
 	}
 	if !result.IsSuccess {
-		return result, []any{}, nil
+		return result, []protocol.IDataObjectUnion{}, nil
 	}
-	updates := []any{updatedUser}
+	updates := []protocol.IDataObjectUnion{{Key: 0, Value: updatedUser}}
 	if overflow > 0 {
-		updates = append(updates, &protocol.Inbox{
+		updates = append(updates, protocol.IDataObjectUnion{Key: 41, Value: &protocol.Inbox{
 			Id:             overflowID,
 			ThingType:      protocol.ThingTypes_Item,
 			ThingId:        staminaBottleMasterID,
@@ -4125,7 +4125,7 @@ func (c *Container) ReceiveCircleTheaterStamina(
 			Description:    "剧团体力溢出转化为体力饮料。",
 			SentAt:         socialJSTWireFromMs(nowMs),
 			ReceiveLimitAt: time.Time{},
-		})
+		}})
 	}
 	return result, updates, nil
 }
@@ -5730,6 +5730,57 @@ func (c *Container) buildInvitationObject(
 	}
 }
 
+// ensureFriendInvitationState provisions the per-account friend invitation row
+// that C# creates during account initialization. Accounts registered without a
+// prior /api/data/user snapshot may not have the row yet.
+func (c *Container) ensureFriendInvitationState(
+	ctx context.Context,
+	db *gorm.DB,
+	userID int64,
+) (*friendInvitationStateRecord, error) {
+	var state friendInvitationStateRecord
+	err := db.WithContext(ctx).Where("user_id = ?", userID).Take(&state).Error
+	if err == nil {
+		return &state, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	var accountUUID string
+	if err := db.WithContext(ctx).Raw(
+		`SELECT account_uuid::text FROM auth_accounts WHERE id = ? AND status = 0`,
+		userID,
+	).Scan(&accountUUID).Error; err != nil {
+		return nil, err
+	}
+	accountUUID = strings.ReplaceAll(strings.TrimSpace(accountUUID), "-", "")
+	if accountUUID == "" {
+		return nil, &DomainStateError{Reason: "invitation_state_missing", StatusCode: 500}
+	}
+	nowMs := c.Clock.NowUTC().UnixMilli()
+	for attempt := 0; attempt < 8; attempt++ {
+		seed := accountUUID
+		if attempt > 0 {
+			seed = fmt.Sprintf("%s-%d", accountUUID, attempt)
+		}
+		code := newUserInvitationCode(seed, 10)
+		err := db.WithContext(ctx).Exec(
+			`INSERT INTO friend_invitation_states (user_id, invitation_code, state_json, updated_at, revision)
+			 VALUES (?, ?, '{}'::jsonb, ?, 1)
+			 ON CONFLICT (user_id) DO NOTHING`,
+			userID, code, nowMs,
+		).Error
+		if err != nil {
+			continue
+		}
+		if err := db.WithContext(ctx).Where("user_id = ?", userID).Take(&state).Error; err != nil {
+			return nil, err
+		}
+		return &state, nil
+	}
+	return nil, &DomainStateError{Reason: "invitation_state_missing", StatusCode: 500}
+}
+
 func (c *Container) buildFriendInvitationMissionObjects(
 	ctx context.Context,
 	db *gorm.DB,
@@ -5925,6 +5976,9 @@ func (c *Container) InputFriendInvitation(
 	if code == "" {
 		return nil, &DomainStateError{Reason: "invalid_invitation_code", StatusCode: 400}
 	}
+	if _, err := c.ensureFriendInvitationState(ctx, c.DB, userID); err != nil {
+		return nil, err
+	}
 	nowTime := c.Clock.NowUTC()
 	nowMs := nowTime.UnixMilli()
 	var result *FriendInvitationMutationResult
@@ -5998,10 +6052,10 @@ func (c *Container) InputFriendInvitation(
 		if err != nil {
 			return err
 		}
-		updates := make([]any, 0, len(missions)+1)
-		updates = append(updates, c.buildInvitationObject(state))
+		updates := make([]protocol.IDataObjectUnion, 0, len(missions)+1)
+		updates = append(updates, protocol.IDataObjectUnion{Key: 179, Value: c.buildInvitationObject(state)})
 		for _, mission := range missions {
-			updates = append(updates, mission)
+			updates = append(updates, protocol.IDataObjectUnion{Key: 180, Value: mission})
 		}
 		result = &FriendInvitationMutationResult{
 			Result:         &protocol.BooleanResult{IsSuccess: true},
@@ -6019,24 +6073,20 @@ func (c *Container) UpdateFriendInvitations(
 	ctx context.Context,
 	userID int64,
 ) (*FriendInvitationMutationResult, error) {
-	var state friendInvitationStateRecord
-	err := c.DB.WithContext(ctx).Where("user_id = ?", userID).Take(&state).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, &DomainStateError{Reason: "invitation_state_missing", StatusCode: 500}
-	}
+	state, err := c.ensureFriendInvitationState(ctx, c.DB, userID)
 	if err != nil {
 		return nil, err
 	}
 	missions, err := c.buildFriendInvitationMissionObjects(
-		ctx, c.DB, userID, state, c.Clock.NowUTC(),
+		ctx, c.DB, userID, *state, c.Clock.NowUTC(),
 	)
 	if err != nil {
 		return nil, err
 	}
-	updates := make([]any, 0, len(missions)+1)
-	updates = append(updates, c.buildInvitationObject(state))
+	updates := make([]protocol.IDataObjectUnion, 0, len(missions)+1)
+	updates = append(updates, protocol.IDataObjectUnion{Key: 179, Value: c.buildInvitationObject(*state)})
 	for _, mission := range missions {
-		updates = append(updates, mission)
+		updates = append(updates, protocol.IDataObjectUnion{Key: 180, Value: mission})
 	}
 	return &FriendInvitationMutationResult{
 		Result:         &protocol.BooleanResult{IsSuccess: true},
@@ -6076,7 +6126,7 @@ func (c *Container) ReceiveFriendInvitationRewards(
 	ctx context.Context,
 	userID int64,
 	missionMasterIDs []int64,
-) ([]*protocol.ReceivedThing, []any, error) {
+) ([]*protocol.ReceivedThing, []protocol.IDataObjectUnion, error) {
 	if len(missionMasterIDs) == 0 || len(missionMasterIDs) > 64 {
 		return nil, nil, &DomainStateError{Reason: "invalid_mission_master_ids", StatusCode: 400}
 	}
@@ -6100,7 +6150,7 @@ func (c *Container) ReceiveFriendInvitationRewards(
 		}
 	}
 	received := make([]*protocol.ReceivedThing, 0)
-	updates := make([]any, 0)
+	updates := make([]protocol.IDataObjectUnion, 0)
 	err := c.withSerializableTx(ctx, func(tx *gorm.DB) error {
 		var state friendInvitationStateRecord
 		err := tx.WithContext(ctx).Where("user_id = ?", userID).Take(&state).Error
@@ -6261,7 +6311,7 @@ func (c *Container) ReceiveFriendInvitationRewards(
 			if err != nil {
 				return err
 			}
-			updates = append(updates, currency)
+			updates = append(updates, protocol.IDataObjectUnion{Key: 128, Value: currency})
 		}
 		itemIDList := make([]int64, 0, len(itemIDs))
 		for itemID := range itemIDs {
@@ -6276,12 +6326,12 @@ func (c *Container) ReceiveFriendInvitationRewards(
 			`, userID, int32(protocol.ThingTypes_Item), itemID).Scan(&quantity).Error; err != nil {
 				return err
 			}
-			updates = append(updates, &protocol.Item{
+			updates = append(updates, protocol.IDataObjectUnion{Key: 27, Value: &protocol.Item{
 				Id: itemID, ItemMasterId: itemID, Stock: int32(quantity),
-			})
+			}})
 		}
 		for _, mission := range missionObjects {
-			updates = append(updates, mission)
+			updates = append(updates, protocol.IDataObjectUnion{Key: 180, Value: mission})
 		}
 		return nil
 	})

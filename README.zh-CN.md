@@ -10,7 +10,7 @@
 OpenSirius Server 是一个面向协议分析、数据结构研究、后端实现与归档兼容性研究的游戏服务端项目。既可以独立运行（`cmd/server`），也可以作为 Go 库（`pkg/...`）被下游部署仓库引入，按需挂载专有管理接口、迁移门控或平台集成。
 
 > [!IMPORTANT]
-> 本项目不是官方服务器，也不保证完整复刻官方在线服务。当前 Go 版本正在与旧版 C# 参考服务端进行实时 HTTP 对拍测试（目前已通过 **221 / 247** 条自动化对拍用例，包括 `/api/data/user` 全部 **30 / 30** 种 Union 类型及 641 个初始对象完全一致、Batch 4 全部 **93 / 93** 业务等价、`mastermemory.db` 全部 **229 / 229** 张表无损解码），部分边界校验与实时模块仍在持续对齐中。
+> 本项目不是官方服务器，也不保证完整复刻官方在线服务。当前 Go 版本正在与旧版 C# 参考服务端进行实时 HTTP 对拍测试（目前已通过 **296 / 336** 条自动化对拍用例，其中 Batch 1 [5/5]、Batch 3 [24/24]、Batch 4 [93/93] 均达成 **100%** 通过，`/api/data/user` 全部 **30 / 30** 种 Union 类型及 641 个初始对象完全一致、`mastermemory.db` 全部 **229 / 229** 张表无损解码），3 个实时 Hub（`ICommonHub` / `ICircleHub` / `IMultiLiveHub`）已完成 1:1 C# 源码级等价核对，目前正在通过 Batch 6+ 持续打磨有状态业务流程。
 
 ## 特性
 
@@ -47,7 +47,7 @@ OpenSirius Server 是一个面向协议分析、数据结构研究、后端实�
 | 剧情与漫画 | `/api/Episodes/*`, `/api/Comics/*` | `✅` | 5 条路由；剧情详情/阅读/全部阅读与漫画阅读 |
 | 剧团与好友 | `/api/Circles/*`, `/api/Friends/*`, `/api/FriendInvitation/*`, `/api/ReceivedRequest/*`, `/api/SendingRequest/*` | `🟡` | 65 条路由；剧团管理/聊天/邀请、好友申请与收藏 |
 | 摄影与相册 | `/api/Photo/*`, `/api/Photos/*`, `/photo/*` | `✅` | 28 条路由；摄影生成、相册管理、收藏与资源分发 |
-| 实时 Hub（MagicGonion） | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `🟡` | 31 个 Hub 方法，基于 `MagicGonion`（已通过 C# `MagicOnion.Client 7.0.6` 互通验证） |
+| 实时 Hub（MagicGonion） | `ICommonHub` (2), `ICircleHub` (7), `IMultiLiveHub` (22) | `✅` | 31 个 Hub 方法，基于 `MagicGonion`（已完成 1:1 C# 等价核对并通过 `MagicOnion.Client 7.0.6` 互通验证） |
 
 ## 目录结构
 

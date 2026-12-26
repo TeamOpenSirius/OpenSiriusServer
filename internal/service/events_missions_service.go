@@ -2419,7 +2419,7 @@ func (s *EventsMissionsService) GrowStoryEventHighScoreBuffSetting(ctx context.C
 // SaveDugongRunClearStatus records course clear state and claims newly satisfied DugongRun rewards.
 func (s *EventsMissionsService) SaveDugongRunClearStatus(ctx context.Context, userID, courseMasterID int64, clearType int32) (*EventMissionResult[[]*protocol.ReceivedThing], error) {
 	res := newEMResult([]*protocol.ReceivedThing{})
-	if clearType < 1 || clearType > 4 {
+	if clearType < 0 || clearType > 2 {
 		return res, emError(400, "invalid_dugong_clear", ErrEventMissionInvalid)
 	}
 	md := s.c.MasterData.Current()
@@ -2458,10 +2458,10 @@ func (s *EventsMissionsService) SaveDugongRunClearStatus(ctx context.Context, us
 				}
 			}
 		}
-		if clearType > 1 {
+		if clearType > 0 {
 			clearedSet[courseMasterID] = true
 		}
-		if clearType == 4 {
+		if clearType == 2 {
 			noMistakeSet[courseMasterID] = true
 		}
 		clearedIDs := sortedInt64Keys(clearedSet)
@@ -2841,16 +2841,87 @@ func (s *EventsMissionsService) EditTrialPartyEventParty(ctx context.Context, us
 	return res, err
 }
 
-// TopEventRanking queries event_user_states for top point earners of an event.
-func (s *EventsMissionsService) TopEventRanking(ctx context.Context, eventMasterID int64, eventType *int32) (*protocol.RawRankingResult, error) {
+func emEventTypeDefined(eventType protocol.EventTypes) bool {
+	switch eventType {
+	case protocol.EventTypes_StoryEvent,
+		protocol.EventTypes_SpecialEvent,
+		protocol.EventTypes_CharacterBasePoint,
+		protocol.EventTypes_AnotherNotation,
+		protocol.EventTypes_CircleEvent,
+		protocol.EventTypes_RouletteEvent,
+		protocol.EventTypes_Concert,
+		protocol.EventTypes_CourseMode,
+		protocol.EventTypes_DugongRun,
+		protocol.EventTypes_Trial,
+		protocol.EventTypes_Concours:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *EventsMissionsService) eventRankingMaster(eventMasterID int64) (*protocol.EventMaster, error) {
+	md := s.c.MasterData.Current()
+	if md == nil || md.EventMaster == nil {
+		return nil, emError(404, "event master not found", ErrEventMissionNotFound)
+	}
+	master, ok := md.EventMaster.Find(eventMasterID)
+	if !ok || master.Id != eventMasterID || !emEventTypeDefined(master.EventType) {
+		return nil, emError(404, "event master not found", ErrEventMissionNotFound)
+	}
+	return &master, nil
+}
+
+// ValidateEventRankingMaster mirrors EventRankingService.RequireEventType.
+func (s *EventsMissionsService) ValidateEventRankingMaster(eventMasterID int64) error {
+	_, err := s.eventRankingMaster(eventMasterID)
+	return err
+}
+
+// ValidateStoryEventRankingMaster mirrors StoryEventRankingService's master lookup.
+func (s *EventsMissionsService) ValidateStoryEventRankingMaster(eventMasterID int64) error {
+	md := s.c.MasterData.Current()
+	if md == nil || md.StoryEventMaster == nil {
+		return emError(404, "story event master not found", ErrEventMissionNotFound)
+	}
+	if _, ok := md.StoryEventMaster.Find(eventMasterID); !ok {
+		return emError(404, "story event master not found", ErrEventMissionNotFound)
+	}
+	return nil
+}
+
+// ValidateEventCampRankingMaster mirrors EventCampRankingService's master validation.
+func (s *EventsMissionsService) ValidateEventCampRankingMaster(eventMasterID int64) error {
+	md := s.c.MasterData.Current()
+	if md == nil || md.EventMaster == nil {
+		return emError(404, "event camp master not found", ErrEventMissionNotFound)
+	}
+	master, ok := md.EventMaster.Find(eventMasterID)
+	if !ok || master.Id != eventMasterID || int32(master.EventType) != emEventTypeCamp {
+		return emError(404, "event camp master not found", ErrEventMissionNotFound)
+	}
+	if md.EventCampMaster == nil {
+		return emError(404, "event camp master not found", ErrEventMissionNotFound)
+	}
+	matches := 0
+	for _, camp := range md.EventCampMaster.All() {
+		if camp.EventMasterId == eventMasterID {
+			matches++
+			if camp.Id <= 0 {
+				return emError(404, "event camp master not found", ErrEventMissionNotFound)
+			}
+		}
+	}
+	if matches != 1 {
+		return emError(404, "event camp master not found", ErrEventMissionNotFound)
+	}
+	return nil
+}
+
+func (s *EventsMissionsService) topEventRanking(ctx context.Context, eventMasterID int64, eventType *int32) (*protocol.RawRankingResult, error) {
 	out := &protocol.RawRankingResult{
 		RawRanking:   []*protocol.RawRanking{},
 		UserProfiles: []*protocol.SharedUserProfile{},
-	}
-	if s.c.MasterData != nil && s.c.MasterData.Current() != nil && s.c.MasterData.Current().EventMaster != nil {
-		if _, ok := s.c.MasterData.Current().EventMaster.Find(eventMasterID); !ok {
-			return nil, emError(404, "event master not found", ErrEventMissionNotFound)
-		}
 	}
 	var rows []struct {
 		UserID   int64 `gorm:"column:user_id"`
@@ -2887,17 +2958,29 @@ func (s *EventsMissionsService) TopEventRanking(ctx context.Context, eventMaster
 	return out, nil
 }
 
-// MyEventRanking mirrors C# EventRankingService.GetMyRankingAsync.
-func (s *EventsMissionsService) MyEventRanking(ctx context.Context, userID, eventMasterID int64) (*protocol.RawRanking, error) {
-	var eventType *int32
-	if s.c.MasterData != nil && s.c.MasterData.Current() != nil && s.c.MasterData.Current().EventMaster != nil {
-		m, ok := s.c.MasterData.Current().EventMaster.Find(eventMasterID)
-		if !ok {
-			return nil, emError(404, "event master not found", ErrEventMissionNotFound)
-		}
-		et := int32(m.EventType)
-		eventType = &et
+// TopEventRanking queries event_user_states for top point earners of an event.
+func (s *EventsMissionsService) TopEventRanking(ctx context.Context, eventMasterID int64, eventType *int32) (*protocol.RawRankingResult, error) {
+	master, err := s.eventRankingMaster(eventMasterID)
+	if err != nil {
+		return nil, err
 	}
+	if eventType == nil {
+		value := int32(master.EventType)
+		eventType = &value
+	}
+	return s.topEventRanking(ctx, eventMasterID, eventType)
+}
+
+// StoryEventTopRanking mirrors StoryEventRankingService.GetTopRankingAsync.
+func (s *EventsMissionsService) StoryEventTopRanking(ctx context.Context, eventMasterID int64) (*protocol.RawRankingResult, error) {
+	if err := s.ValidateStoryEventRankingMaster(eventMasterID); err != nil {
+		return nil, err
+	}
+	eventType := emEventTypeStory
+	return s.topEventRanking(ctx, eventMasterID, &eventType)
+}
+
+func (s *EventsMissionsService) myEventRanking(ctx context.Context, userID, eventMasterID int64, eventType *int32) (*protocol.RawRanking, error) {
 	var rows []struct {
 		Points int64 `gorm:"column:points"`
 	}
@@ -2930,6 +3013,25 @@ func (s *EventsMissionsService) MyEventRanking(ctx context.Context, userID, even
 		}
 	}
 	return &protocol.RawRanking{Rank: rank, Point: int32(myPoints)}, nil
+}
+
+// MyEventRanking mirrors C# EventRankingService.GetMyRankingAsync.
+func (s *EventsMissionsService) MyEventRanking(ctx context.Context, userID, eventMasterID int64) (*protocol.RawRanking, error) {
+	master, err := s.eventRankingMaster(eventMasterID)
+	if err != nil {
+		return nil, err
+	}
+	eventType := int32(master.EventType)
+	return s.myEventRanking(ctx, userID, eventMasterID, &eventType)
+}
+
+// MyStoryEventRanking mirrors StoryEventRankingService.GetMyRankingAsync.
+func (s *EventsMissionsService) MyStoryEventRanking(ctx context.Context, userID, eventMasterID int64) (*protocol.RawRanking, error) {
+	if err := s.ValidateStoryEventRankingMaster(eventMasterID); err != nil {
+		return nil, err
+	}
+	eventType := emEventTypeStory
+	return s.myEventRanking(ctx, userID, eventMasterID, &eventType)
 }
 
 // ---------------------------------------------------------------------------

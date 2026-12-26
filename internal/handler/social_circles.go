@@ -38,6 +38,38 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 	writeBooleanFailure := func(c *gin.Context, status int) {
 		WriteOKWithStatus(c, status, &protocol.BooleanResult{IsSuccess: false})
 	}
+	wrapUserUpdate := func(user *protocol.User) []protocol.IDataObjectUnion {
+		if user == nil {
+			return []protocol.IDataObjectUnion{}
+		}
+		return []protocol.IDataObjectUnion{{Key: 0, Value: user}}
+	}
+	wrapUserBlockDelete := func(targetID int64) []protocol.IDataObjectUnion {
+		return []protocol.IDataObjectUnion{{
+			Key: 188,
+			Value: &protocol.UserBlock{
+				Id:          targetID,
+				BlockUserId: strconv.FormatInt(targetID, 10),
+			},
+		}}
+	}
+	withCircleResultUserUpdate := func(result *protocol.CircleResult) bool {
+		return result != nil && (result.ResultStatus == protocol.CircleResultStatus_ResignationSuccess ||
+			result.ResultStatus == protocol.CircleResultStatus_ReleaseSuccess ||
+			result.ResultStatus == protocol.CircleResultStatus_ApproveSuccess)
+	}
+	writeCircleResultWithUserUpdate := func(c *gin.Context, accountID int64, result *protocol.CircleResult) {
+		updates := []protocol.IDataObjectUnion{}
+		if withCircleResultUserUpdate(result) {
+			user, err := accountSvc.GetCurrentUser(c.Request.Context(), accountID)
+			if err != nil {
+				writeBooleanFailure(c, http.StatusInternalServerError)
+				return
+			}
+			updates = wrapUserUpdate(user)
+		}
+		WriteOK(c, result, updates, []any{}, []any{})
+	}
 	writeSocialError := func(c *gin.Context, err error) {
 		var domainError *service.DomainStateError
 		if errors.As(err, &domainError) {
@@ -138,7 +170,17 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		updates := []protocol.IDataObjectUnion{}
+		if result.ResultStatus == protocol.CircleResultStatus_JoinSuccess {
+			user, err := accountSvc.GetCurrentUser(c.Request.Context(), p.AccountID)
+			if err != nil {
+				WriteOKWithStatus(c, http.StatusInternalServerError,
+					&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
+				return
+			}
+			updates = wrapUserUpdate(user)
+		}
+		WriteOK(c, result, updates, []any{}, []any{})
 	})
 	ci.GET("/MemberInfo", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -162,17 +204,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 			})
 			return
 		}
-		updates := make([]any, 0, 1)
-		if result.ResultStatus == protocol.CircleResultStatus_JoinSuccess {
-			user, err := accountSvc.GetCurrentUser(c.Request.Context(), p.AccountID)
-			if err != nil {
-				WriteOKWithStatus(c, http.StatusInternalServerError,
-					&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
-				return
-			}
-			updates = append(updates, user)
-		}
-		WriteOK(c, result, updates, []any{}, []any{})
+		WriteOK(c, result, []any{}, []any{}, []any{})
 	})
 	ci.POST("/JoinPreRequest", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -265,7 +297,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 			})
 			return
 		}
-		updates := make([]any, 0, 1)
+		updates := []protocol.IDataObjectUnion{}
 		if result.ResultStatus == protocol.CircleResultStatus_CreateSuccess {
 			user, err := accountSvc.GetCurrentUser(c.Request.Context(), p.AccountID)
 			if err != nil {
@@ -275,7 +307,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				})
 				return
 			}
-			updates = append(updates, user)
+			updates = wrapUserUpdate(user)
 		}
 		WriteOK(c, result, updates, []any{}, []any{})
 	})
@@ -352,7 +384,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/CancelInvite/:inviteId", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -371,7 +403,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/RejectInvite/:inviteId", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -390,7 +422,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/JoinRequest", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -403,7 +435,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/ApproveRequest/:requestId", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -422,7 +454,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/RejectRequest/:requestId", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -441,7 +473,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/Expulsion", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -455,7 +487,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/Resignation", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -468,7 +500,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/Release", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -481,7 +513,7 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 				&protocol.CircleResult{ResultStatus: protocol.CircleResultStatus_Error})
 			return
 		}
-		WriteOK(c, result, []any{}, []any{}, []any{})
+		writeCircleResultWithUserUpdate(c, p.AccountID, result)
 	})
 	ci.POST("/AuthorityChange", func(c *gin.Context) {
 		p, ok := MustPrincipal(c)
@@ -857,13 +889,10 @@ func RegisterSocialCirclesRoutes(r *gin.Engine, svc *service.Container) {
 			writeSocialError(c, err)
 			return
 		}
-		deletes := []any{}
+		deletes := []protocol.IDataObjectUnion{}
 		if success {
 			if targetID, parseErr := strconv.ParseInt(targetUserID, 10, 64); parseErr == nil && targetID > 0 {
-				deletes = append(deletes, &protocol.UserBlock{
-					Id:          targetID,
-					BlockUserId: strconv.FormatInt(targetID, 10),
-				})
+				deletes = wrapUserBlockDelete(targetID)
 			}
 		}
 		WriteOK(c, &protocol.BooleanResult{IsSuccess: success}, []any{}, deletes, []any{})
