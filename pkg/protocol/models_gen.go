@@ -2949,7 +2949,7 @@ type ChangeBodyMotionMaster struct {
 	Id               int64
 	BeforeMotionName string
 	AfterMotionName  string
-	Second           float32
+	Second           float64
 }
 
 type CharacterAwakeningItemGroupMaster struct {
@@ -3093,7 +3093,7 @@ type CharacterExperienceItemMaster struct {
 	Id                        int64
 	ItemMasterId              int64
 	AcquirableExperience      int64
-	AcquirableExperienceBonus float32
+	AcquirableExperienceBonus float64
 }
 
 type CharacterKeyMissionMaster struct {
@@ -3261,7 +3261,7 @@ type CharacterStarRankMaster struct {
 	Rank                int32
 	NextRankPoint       int64
 	RequiredLessonScore int64
-	StatusBonus         float32
+	StatusBonus         float64
 }
 
 type CharacterStarRankRewardGroupMaster struct {
@@ -3582,7 +3582,7 @@ type EffectConditionMaster struct {
 type EffectDetailMaster struct {
 	_msgpack struct{} `msgpack:",as_array"`
 	Level    int32
-	Value    float32
+	Value    float64
 }
 
 type EffectDurationGroupMaster struct {
@@ -3594,7 +3594,7 @@ type EffectDurationGroupMaster struct {
 type EffectDurationMaster struct {
 	_msgpack        struct{} `msgpack:",as_array"`
 	Level           int32
-	DurationSeconds float32
+	DurationSeconds float64
 }
 
 type EffectMaster struct {
@@ -4050,9 +4050,9 @@ type HomeCharacterVoiceMaster struct {
 	VoiceFileName3               string
 	VoiceFileName4               string
 	Unused12                     any
-	VoiceInterval1               float32
-	VoiceInterval2               float32
-	VoiceInterval3               float32
+	VoiceInterval1               float64
+	VoiceInterval2               float64
+	VoiceInterval3               float64
 	MouthMotionId1               string
 	MouthMotionId2               string
 	MouthMotionId3               string
@@ -4392,7 +4392,7 @@ type LoopMotionMaster struct {
 	_msgpack              struct{} `msgpack:",as_array"`
 	Id                    int64
 	TargetCharacterBaseId string
-	LoopSpeed             float32
+	LoopSpeed             float64
 	Height                int32
 	Size                  SpineBodySizeTypes
 }
@@ -4584,9 +4584,9 @@ type MusicMaster struct {
 	MusicTimeSecond      int32
 	Invisible            bool
 	Unused16             any
-	SampleStartSeconds   float32
-	SampleEndSeconds     float32
-	DelaySeconds         float32
+	SampleStartSeconds   float64
+	SampleEndSeconds     float64
+	DelaySeconds         float64
 	VocalVersions        []*MusicVocalVersionMaster
 	UnlockConditionType  MusicUnlockConditionTypes
 	UnlockConditionValue *int64
@@ -4618,8 +4618,8 @@ type MusicVideoMaster struct {
 	DisplayStartAt                        time.Time
 	DisplayEndAt                          *time.Time
 	Characters                            []*MusicVideoOriginalCharacterMaster
-	DelaySeconds                          float32
-	MovieDelaySeconds                     float32
+	DelaySeconds                          float64
+	MovieDelaySeconds                     float64
 	MusicVideoDefaultCostumeGroupMasterId *int64
 	IsFixedMember                         bool
 	Order                                 int32
@@ -4640,8 +4640,8 @@ type MusicVocalVersionMaster struct {
 	Singer             string
 	Name               string
 	MusicTimeSecond    int32
-	SampleStartSeconds float32
-	SampleEndSeconds   float32
+	SampleStartSeconds float64
+	SampleEndSeconds   float64
 	MusicVideoType     MusicVideoTypes
 	Characters         []int64
 }
@@ -4919,12 +4919,12 @@ type PosterMaster struct {
 	Rarity                                PossessionRarities
 	Unused4                               any
 	LevelPatternGroupMasterId             int64
-	SubTitlePositionX1                    *float32
-	SubTitlePositionY1                    *float32
-	SubTitlePositionX2                    *float32
-	SubTitlePositionY2                    *float32
-	SubTitlePositionX3                    *float32
-	SubTitlePositionY3                    *float32
+	SubTitlePositionX1                    *float64
+	SubTitlePositionY1                    *float64
+	SubTitlePositionX2                    *float64
+	SubTitlePositionY2                    *float64
+	SubTitlePositionX3                    *float64
+	SubTitlePositionY3                    *float64
 	ReleaseItemGroupId                    int64
 	Unused13                              any
 	Unused14                              any
@@ -4942,8 +4942,8 @@ type PosterMaster struct {
 	PosterBreakthroughMaxPhaseReleaseDate *time.Time
 	Reserved27                            *int32
 	Reserved28                            *int32
-	Reserved29                            *float32
-	Reserved30                            *float32
+	Reserved29                            *float64
+	Reserved30                            *float64
 	Reserved31                            *int32
 	Reserved32                            *int32
 	Reserved33                            *int32
@@ -5163,12 +5163,12 @@ type SpecialEventLayout struct {
 	UIValue        string
 	AnchorXPercent int32
 	AnchorYPercent int32
-	PositionX      float32
-	PositionY      float32
-	SizeX          float32
-	SizeY          float32
-	ScaleX         float32
-	ScaleY         float32
+	PositionX      float64
+	PositionY      float64
+	SizeX          float64
+	SizeY          float64
+	ScaleX         float64
+	ScaleY         float64
 	Layer          int32
 	ActionType     CustomLayoutActionTypes
 	ActionValue    string
