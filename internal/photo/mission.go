@@ -128,7 +128,7 @@ func (s *Service) reconcileCharacterPhotoMissions(ctx context.Context, tx *gorm.
 	updates := make([]protocol.IDataObjectUnion, 0)
 	for baseID, instIDs := range byBase {
 		var existing struct {
-			ID                   int64 `gorm:"column:id"`
+			CharacterInstanceID  int64 `gorm:"column:character_instance_id"`
 			Progress             int64 `gorm:"column:progress"`
 			CurrentStageMasterID int64 `gorm:"column:current_stage_master_id"`
 			ClearedStageOrder    int32 `gorm:"column:cleared_stage_order"`
@@ -140,14 +140,14 @@ func (s *Service) reconcileCharacterPhotoMissions(ctx context.Context, tx *gorm.
 		if mainBaseID != nil && *mainBaseID == baseID {
 			inc = 1
 		}
-		err := tx.WithContext(ctx).Raw(`SELECT id, progress, current_stage_master_id, cleared_stage_order, reward_received_stage_order,
+		err := tx.WithContext(ctx).Raw(`SELECT character_instance_id, progress, current_stage_master_id, cleared_stage_order, reward_received_stage_order,
 			        completed_level, protocol_object_id
 			 FROM character_missions WHERE character_instance_id IN ? AND mission_master_id = 9
-			 ORDER BY id LIMIT 1 FOR UPDATE`, instIDs).Scan(&existing).Error
+			 ORDER BY character_instance_id LIMIT 1 FOR UPDATE`, instIDs).Scan(&existing).Error
 		if err != nil {
 			return nil, err
 		}
-		if existing.ID == 0 {
+		if existing.CharacterInstanceID == 0 {
 			if inc == 0 {
 				continue
 			}
@@ -167,7 +167,7 @@ func (s *Service) reconcileCharacterPhotoMissions(ctx context.Context, tx *gorm.
 			existing.CurrentStageMasterID = stageID
 		} else {
 			existing.Progress += inc
-			if err := tx.WithContext(ctx).Exec(`UPDATE character_missions SET progress = ?, updated_at = ?, revision = revision + 1 WHERE id = ?`, existing.Progress, nowMs, existing.ID).Error; err != nil {
+			if err := tx.WithContext(ctx).Exec(`UPDATE character_missions SET progress = ?, updated_at = ?, revision = revision + 1 WHERE character_instance_id = ? AND mission_master_id = 9`, existing.Progress, nowMs, existing.CharacterInstanceID).Error; err != nil {
 				return nil, err
 			}
 		}
