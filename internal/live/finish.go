@@ -51,16 +51,17 @@ func (s *Service) FinishLiveWithPayload(ctx context.Context, userID int64, paylo
 	}
 	rawReq, _ := msgpack.Marshal(payload)
 	return s.finishLiveCore(ctx, userID, &finishLiveInput{
-		Score:           payload.Score,
-		MaxCombo:        payload.MaxCombo,
-		IsCleared:       payload.IsCleared,
-		BaseScoreBlocks: payload.BaseScoreBlocks,
-		SenseScore:      senseScore,
-		StarActScore:    starActScore,
-		StarActCount:    int32(len(payload.StarActScoreBlocks)),
-		AdditionalScore: additionalScore,
-		HasBlocks:       len(payload.BaseScoreBlocks) > 0,
-		RawRequest:      rawReq,
+		Score:                 payload.Score,
+		MaxCombo:              payload.MaxCombo,
+		IsCleared:             payload.IsCleared,
+		BaseScoreBlocks:       payload.BaseScoreBlocks,
+		SenseScore:            senseScore,
+		StarActScore:          starActScore,
+		StarActCount:          int32(len(payload.StarActScoreBlocks)),
+		AdditionalScore:       additionalScore,
+		TripleCastPartyScores: payload.TripleCastPartyScores,
+		HasBlocks:             len(payload.BaseScoreBlocks) > 0,
+		RawRequest:            rawReq,
 	})
 }
 
@@ -100,9 +101,10 @@ type finishLiveInput struct {
 	BaseScoreBlocks []*protocol.BaseScoreBlock
 	SenseScore      int64
 	StarActScore    int64
-	StarActCount    int32
-	AdditionalScore int64
-	HasBlocks       bool
+	StarActCount          int32
+	AdditionalScore       int64
+	TripleCastPartyScores []*protocol.TripleCastPartyScore
+	HasBlocks             bool
 	RawRequest      []byte
 	SessionID       *string
 	AnotherMasterID *int64

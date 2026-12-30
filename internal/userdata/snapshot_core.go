@@ -551,5 +551,31 @@ func (s *Service) appendCoreDerivedUserData(ctx context.Context, accountID, publ
 		MultiLiveRestrictionFinishedAt: unixMilliTimePtr(restriction.MultiLiveRestrictionEndAt),
 		ReadMultiLiveRestrictionDialog: readDialog,
 	}))
+
+	// Load Olivier SpRate (星章) records so the client displays accurate star totals on login.
+	var spRates []struct {
+		ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
+		LiveMasterID     int64 `gorm:"column:live_master_id"`
+		Point            int32 `gorm:"column:point"`
+	}
+	if err := s.d.DB.WithContext(ctx).Raw(
+		`SELECT protocol_object_id, live_master_id, point
+		 FROM sp_rate_states WHERE user_id = ? AND point > 0 ORDER BY live_master_id`,
+		accountID,
+	).Scan(&spRates).Error; err == nil {
+		for _, sp := range spRates {
+			id := sp.ProtocolObjectID
+			if id <= 0 {
+				id = sp.LiveMasterID
+			}
+			*objects = append(*objects, protocol.IDataObjectUnion{
+				Value: &protocol.SpRate{
+					Id:           id,
+					LiveMasterId: sp.LiveMasterID,
+					Point:        sp.Point,
+				},
+			})
+		}
+	}
 	return nil
 }

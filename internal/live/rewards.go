@@ -645,6 +645,16 @@ func (s *Service) finishLivePhaseThree(r *finishLiveRun) error {
 			HighScoreAfter:   afterBest,
 		}
 	}
+	r.result = result
+	r.effectiveScore = effectiveScore
+	if err := s.settleCompetitionLive(r); err != nil {
+		return err
+	}
+	effectiveScore = r.effectiveScore
+	if r.isHighScore {
+		isHighScore = true
+		result.IsHighScore = true
+	}
 	if result.LeagueResult == nil {
 		result.LeagueResult = &protocol.LeagueResult{}
 	}
