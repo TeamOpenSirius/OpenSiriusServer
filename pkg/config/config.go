@@ -13,9 +13,24 @@ type Config struct {
 	Server     ServerConfig     `yaml:"server"`
 	Database   DatabaseConfig   `yaml:"database"`
 	Game       GameConfig       `yaml:"game"`
+	Auth       AuthConfig       `yaml:"auth"`
 	MasterData MasterDataConfig `yaml:"masterdata"`
 	Episodes   EpisodesConfig   `yaml:"episodes"`
 	Log        LogConfig        `yaml:"log"`
+}
+
+// AuthConfig configures optional external JWT ticket authentication.
+type AuthConfig struct {
+	GameTicket GameTicketConfig `yaml:"game_ticket"`
+}
+
+// GameTicketConfig enables HS256 JWT login-ticket authentication on /api/Account/Authenticate.
+type GameTicketConfig struct {
+	Enabled    bool   `yaml:"enabled"`
+	Prefix     string `yaml:"prefix"`
+	Issuer     string `yaml:"issuer"`
+	Audience   string `yaml:"audience"`
+	SigningKey string `yaml:"signing_key"`
 }
 
 type ServerConfig struct {

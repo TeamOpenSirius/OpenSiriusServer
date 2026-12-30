@@ -58,11 +58,7 @@ func NewApp(cfg config.Config) (*App, error) {
 
 	var gdb *gorm.DB
 	if cfg.Database.DSN != "" {
-		logLevel := gormlogger.Warn
-		if cfg.Server.Mode == "debug" {
-			logLevel = gormlogger.Info
-		}
-		gdb, err = db.Open(cfg.Database.DSN, logLevel)
+		gdb, err = db.Open(cfg.Database.DSN, gormlogger.Silent)
 		if err != nil {
 			return nil, err
 		}
@@ -131,6 +127,27 @@ func (a *App) BuildRouter() *gin.Engine {
 	}
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		path := c.Request.URL.Path
+		if path == "/healthz" {
+			return
+		}
+		if len(path) > 120 {
+			path = path[:120] + "..."
+		}
+		status := c.Writer.Status()
+		msg := fmt.Sprintf("%s %s %d (%s)", c.Request.Method, path, status, time.Since(start).Round(time.Microsecond))
+		switch {
+		case status >= 500:
+			a.deps.Logger.Error(msg)
+		case status >= 400:
+			a.deps.Logger.Warn(msg)
+		default:
+			a.deps.Logger.Info(msg)
+		}
+	})
 	for _, mw := range a.httpMiddlewares {
 		r.Use(mw)
 	}
@@ -179,7 +196,7 @@ func (a *App) Run(ctx context.Context) error {
 	errCh := make(chan error, 2+len(a.workers))
 
 	go func() {
-		a.deps.Logger.Info("HTTP server listening", zap.String("addr", httpSrv.Addr))
+		a.deps.Logger.Info(fmt.Sprintf("HTTP server listening on %s", httpSrv.Addr))
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- fmt.Errorf("http server: %w", err)
 		}
@@ -193,7 +210,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		rtSrv = a.BuildRealtimeServer()
 		go func() {
-			a.deps.Logger.Info("Realtime MagicGonion server listening", zap.String("addr", a.deps.Config.Server.GRPCAddr))
+			a.deps.Logger.Info(fmt.Sprintf("Realtime MagicGonion server listening on %s", a.deps.Config.Server.GRPCAddr))
 			if err := rtSrv.Serve(lis); err != nil {
 				errCh <- fmt.Errorf("realtime server: %w", err)
 			}

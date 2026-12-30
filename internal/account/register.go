@@ -2,11 +2,13 @@ package account
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -153,19 +155,34 @@ func (s *Service) Authenticate(ctx context.Context, payload protocol.Authenticat
 		info.ClientVersion = strings.TrimSpace(payload.ApplicationVersion)
 	}
 
-	var cred model.AuthCredential
-	err := s.DB.WithContext(ctx).
-		Where("credential_type = ? AND identifier = ?", credentialTypeLoginToken, token).
-		First(&cred).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+	var accountID int64
+	gt := s.Config.Auth.GameTicket
+	prefix := strings.TrimSpace(gt.Prefix)
+	if prefix == "" {
+		prefix = "snet:gt:"
+	}
+	if gt.Enabled && strings.HasPrefix(token, prefix) {
+		id, ok := s.verifyGameTicket(strings.TrimPrefix(token, prefix))
+		if !ok {
 			return "", protocol.BanLevels_Normal, nil
 		}
-		return "", protocol.BanLevels_Normal, err
+		accountID = id
+	} else {
+		var cred model.AuthCredential
+		err := s.DB.WithContext(ctx).
+			Where("credential_type = ? AND identifier = ?", credentialTypeLoginToken, token).
+			First(&cred).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return "", protocol.BanLevels_Normal, nil
+			}
+			return "", protocol.BanLevels_Normal, err
+		}
+		accountID = cred.AccountID
 	}
 
 	var acc model.AuthAccount
-	if err := s.DB.WithContext(ctx).First(&acc, cred.AccountID).Error; err != nil {
+	if err := s.DB.WithContext(ctx).First(&acc, accountID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", protocol.BanLevels_Normal, nil
 		}
@@ -182,15 +199,92 @@ func (s *Service) Authenticate(ctx context.Context, payload protocol.Authenticat
 
 	var accessToken string
 	now := s.Now()
-	err = dbpkg.WithTx(ctx, s.DB, func(tx *gorm.DB) error {
+	if err := dbpkg.WithTx(ctx, s.DB, func(tx *gorm.DB) error {
 		var sErr error
 		accessToken, sErr = s.createSessionTx(tx, acc.ID, info, now)
 		return sErr
-	})
-	if err != nil {
+	}); err != nil {
 		return "", protocol.BanLevels_Normal, err
 	}
 	return accessToken, protocol.BanLevels_Normal, nil
+}
+
+// verifyGameTicket validates an HS256 JWT login ticket and returns its game_account_id.
+func (s *Service) verifyGameTicket(rawJWT string) (int64, bool) {
+	gt := s.Config.Auth.GameTicket
+	key := strings.TrimSpace(gt.SigningKey)
+	if key == "" {
+		return 0, false
+	}
+	parts := strings.Split(rawJWT, ".")
+	if len(parts) != 3 {
+		return 0, false
+	}
+
+	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return 0, false
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Alg != "HS256" {
+		return 0, false
+	}
+
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return 0, false
+	}
+	mac := hmac.New(sha256.New, []byte(key))
+	mac.Write([]byte(parts[0] + "." + parts[1]))
+	if subtle.ConstantTimeCompare(sigBytes, mac.Sum(nil)) != 1 {
+		return 0, false
+	}
+
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return 0, false
+	}
+	var claims struct {
+		Iss           string `json:"iss"`
+		Aud           string `json:"aud"`
+		Exp           int64  `json:"exp"`
+		Nbf           int64  `json:"nbf"`
+		GameAccountID string `json:"game_account_id"`
+		TicketType    string `json:"ticket_type"`
+	}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return 0, false
+	}
+
+	expectedIss := strings.TrimSpace(gt.Issuer)
+	if expectedIss == "" {
+		expectedIss = "SiriusNet"
+	}
+	expectedAud := strings.TrimSpace(gt.Audience)
+	if expectedAud == "" {
+		expectedAud = "Sirius.WDS"
+	}
+	if claims.Iss != expectedIss || claims.Aud != expectedAud {
+		return 0, false
+	}
+	if claims.TicketType != "" && claims.TicketType != "wds" {
+		return 0, false
+	}
+	nowUnix := s.Now().Unix()
+	const leeway = int64(30)
+	if claims.Exp > 0 && nowUnix > claims.Exp+leeway {
+		return 0, false
+	}
+	if claims.Nbf > 0 && nowUnix+leeway < claims.Nbf {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(strings.TrimSpace(claims.GameAccountID), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	return id, true
 }
 
 // Login validates the bearer/session token, updates login timestamps, and returns LoginResult.
