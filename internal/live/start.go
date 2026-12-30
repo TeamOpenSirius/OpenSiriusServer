@@ -283,48 +283,9 @@ func (s *Service) startLiveSession(ctx context.Context, userID int64, liveMaster
 }
 
 func (s *Service) buildLiveUnit(accountID, partyID int64, live *protocol.LiveMaster, music *protocol.MusicMaster, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
-	unit := EmptyLiveUnit(activeLiveID)
-	unit.BaseScorePercentage = 100
-	unit.MaxPrincipal = 1000
-	if live != nil {
-		unit.BaseScoreDifficultyAutoCoefficient = liveDifficultyRate(live.Difficulty)
-	}
-	if isLesson {
-		unit.BaseScoreDifficultyAutoCoefficient = 1.05
-	}
+	_ = music
 	rows := s.loadPartyCharacters(s.Deps.DB, accountID, partyID, isLesson)
-	md := s.masterDB()
-	var totalStatus int32
-	for i, ch := range rows {
-		baseID := int64(0)
-		if ch.CharacterBaseMasterID != nil {
-			baseID = *ch.CharacterBaseMasterID
-		} else if ch.CharacterBaseID != nil {
-			baseID = *ch.CharacterBaseID
-		}
-		status := &protocol.Status{}
-		if md != nil && md.CharacterMaster != nil {
-			if cm, ok := md.CharacterMaster.Find(ch.CharacterMasterID); ok && cm.MinLevelStatus != nil {
-				scale := float64(liveMaxInt32(ch.Level, 1)) / 10.0
-				status.Vocal = int32(float64(cm.MinLevelStatus.Vocal) * scale)
-				status.Expression = int32(float64(cm.MinLevelStatus.Expression) * scale)
-				status.Concentration = int32(float64(cm.MinLevelStatus.Concentration) * scale)
-			}
-		}
-		if status.Vocal == 0 && status.Expression == 0 && status.Concentration == 0 {
-			base := 100 * ch.Level
-			status.Vocal, status.Expression, status.Concentration = base, base, base
-		}
-		status.TotalStatus = status.Vocal + status.Expression + status.Concentration
-		totalStatus += status.TotalStatus
-		id := ch.ProtocolObjectID
-		if id <= 0 {
-			id = ch.ID
-		}
-		unit.Actors[int32(i+1)] = &protocol.Actor{Id: id, CharacterBaseMasterId: baseID, CharacterMasterId: ch.CharacterMasterID, AwakeningPhase: ch.AwakeningLevel, TalentStage: ch.BloomLevel, Position: int32(i + 1), SenseLevel: ch.SenseLevel, BaseStatus: status, CurrentStatus: status}
-	}
-	unit.TotalStatus = totalStatus
-	return unit
+	return s.buildActorUnitFromRows(rows, live, activeLiveID, isLesson)
 }
 
 func (s *Service) loadPartyCharacters(db *gorm.DB, accountID, partyID int64, isLesson bool) []characterInstanceRow {
@@ -456,6 +417,7 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 	unit := EmptyLiveUnit(activeLiveID)
 	unit.BaseScorePercentage = 100
 	unit.MaxPrincipal = 1000
+	unit.StarActSenseLightCount = 5
 	if live != nil {
 		unit.BaseScoreDifficultyAutoCoefficient = liveDifficultyRate(live.Difficulty)
 	}
@@ -465,23 +427,28 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 	md := s.masterDB()
 	var totalStatus int32
 	for i, ch := range rows {
+		pos := int32(i + 1)
 		baseID := int64(0)
 		if ch.CharacterBaseMasterID != nil {
 			baseID = *ch.CharacterBaseMasterID
 		} else if ch.CharacterBaseID != nil {
 			baseID = *ch.CharacterBaseID
 		}
+		var cm *protocol.CharacterMaster
 		status := &protocol.Status{}
 		if md != nil && md.CharacterMaster != nil {
-			if cm, ok := md.CharacterMaster.Find(ch.CharacterMasterID); ok && cm.MinLevelStatus != nil {
-				scale := float64(liveMaxInt32(ch.Level, 1)) / 10.0
-				status.Vocal = int32(float64(cm.MinLevelStatus.Vocal) * scale)
-				status.Expression = int32(float64(cm.MinLevelStatus.Expression) * scale)
-				status.Concentration = int32(float64(cm.MinLevelStatus.Concentration) * scale)
+			if found, ok := md.CharacterMaster.Find(ch.CharacterMasterID); ok {
+				cm = &found
+				if cm.MinLevelStatus != nil {
+					scale := float64(liveMaxInt32(ch.Level, 1)) / 10.0
+					status.Vocal = int32(float64(cm.MinLevelStatus.Vocal) * scale)
+					status.Expression = int32(float64(cm.MinLevelStatus.Expression) * scale)
+					status.Concentration = int32(float64(cm.MinLevelStatus.Concentration) * scale)
+				}
 			}
 		}
 		if status.Vocal == 0 && status.Expression == 0 && status.Concentration == 0 {
-			base := 100 * ch.Level
+			base := 100 * liveMaxInt32(ch.Level, 1)
 			status.Vocal, status.Expression, status.Concentration = base, base, base
 		}
 		status.TotalStatus = status.Vocal + status.Expression + status.Concentration
@@ -490,7 +457,81 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 		if id <= 0 {
 			id = ch.ID
 		}
-		unit.Actors[int32(i+1)] = &protocol.Actor{Id: id, CharacterBaseMasterId: baseID, CharacterMasterId: ch.CharacterMasterID, AwakeningPhase: ch.AwakeningLevel, TalentStage: ch.BloomLevel, Position: int32(i + 1), SenseLevel: ch.SenseLevel, BaseStatus: status, CurrentStatus: status}
+		senseLvl := liveMaxInt32(ch.SenseLevel, 1)
+		actor := &protocol.Actor{
+			Id:                    id,
+			CharacterBaseMasterId: baseID,
+			CharacterMasterId:     ch.CharacterMasterID,
+			AwakeningPhase:        ch.AwakeningLevel,
+			TalentStage:           ch.BloomLevel,
+			Position:              pos,
+			SenseLevel:            senseLvl,
+			BaseStatus:            status,
+			CurrentStatus:         status,
+			SelectionType:         protocol.CharacterSelectionTypes_Primary,
+		}
+		unit.Actors[pos] = actor
+
+		// Populate PossibleSenses from SenseMaster so the Unity LiveEngine can schedule senses.
+		if cm != nil && md != nil && md.SenseMaster != nil {
+			if sm, ok := md.SenseMaster.Find(cm.SenseMasterId); ok {
+				lightType := protocol.SenseLightTypes_Support
+				if sm.Type >= protocol.SenseTypes_Support && sm.Type <= protocol.SenseTypes_Special {
+					lightType = protocol.SenseLightTypes(sm.Type)
+				}
+				lightCount := sm.LightCount
+				if lightCount <= 0 {
+					lightCount = 1
+				}
+				lights := make([]protocol.SenseLightTypes, lightCount)
+				for k := range lights {
+					lights[k] = lightType
+				}
+				scoreFactor := sm.AcquirableScorePercent + sm.ScoreUpPerLevel*(senseLvl-1)
+				unit.PossibleSenses = append(unit.PossibleSenses, &protocol.Sense{
+					Id:               actor.Id,
+					ActorId:          actor.Id,
+					CoolTime:         sm.CoolTime,
+					SenseType:        sm.Type,
+					AcquirableLights: lights,
+					PreSenseEffect:   []*protocol.Effect{},
+					SenseEffect: &protocol.SenseEffect{
+						ScoreFactor:     scoreFactor,
+						Principal:       sm.AcquirableGauge,
+						BranchCondition: protocol.BranchConditionTypes(sm.BranchCondition1),
+						EffectBranches:  []*protocol.EffectBranch{},
+					},
+					PosterEffect:       []*protocol.Effect{},
+					AccessoryEffect:    []*protocol.Effect{},
+					CombinationSenseId: []int64{},
+					SenseMasterId:      sm.Id,
+					OriginalActorId:    actor.Id,
+				})
+			}
+		}
+
+		// Populate leader StarAct and StarActSenseLightCount from Position 1.
+		if pos == 1 {
+			unit.StarAct.ActorId = actor.Id
+			if cm != nil && md != nil && md.StarActMaster != nil {
+				samID := cm.StarActMasterId
+				if ch.AwakeningLevel > 0 && cm.AwakenStarActMasterId != nil && *cm.AwakenStarActMasterId > 0 {
+					samID = *cm.AwakenStarActMasterId
+				}
+				if sam, ok := md.StarActMaster.Find(samID); ok {
+					unit.StarAct.ScoreFactor = sam.AcquirableScorePercent + sam.ScoreUpPerLevel*(senseLvl-1)
+					unit.StarAct.BranchCondition = protocol.BranchConditionTypes(sam.BranchCondition1)
+					if md.StarActConditionMaster != nil {
+						if sac, ok := md.StarActConditionMaster.Find(sam.StarActConditionMasterId); ok {
+							totalLights := sac.FreeLight + sac.SupportLight + sac.ControlLight + sac.AmplificationLight + sac.SpecialLight
+							if totalLights > 0 {
+								unit.StarActSenseLightCount = totalLights
+							}
+						}
+					}
+				}
+			}
+		}
 	}
 	unit.TotalStatus = totalStatus
 	return unit
