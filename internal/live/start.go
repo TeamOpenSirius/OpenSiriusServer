@@ -283,30 +283,123 @@ func (s *Service) startLiveSession(ctx context.Context, userID int64, liveMaster
 }
 
 func (s *Service) buildLiveUnit(accountID, partyID int64, live *protocol.LiveMaster, music *protocol.MusicMaster, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
-	rows := s.loadPartyCharacters(s.Deps.DB, accountID, partyID, isLesson)
-	return s.buildActorUnitFromRows(rows, live, music, activeLiveID, isLesson)
+	rows, leaderPos := s.loadPartySlotsWithEquipment(s.Deps.DB, accountID, partyID, isLesson)
+	return s.buildActorUnitFromRows(rows, leaderPos, live, music, nil, activeLiveID, isLesson)
+}
+
+// BuildTimingEventsForParty computes the live Sense/StarAct timeline and CoolTimes for party preview screens.
+func (s *Service) BuildTimingEventsForParty(ctx context.Context, userID int64, req protocol.CalculateTimeEventPayload) *protocol.LiveTimeEvent {
+	accountID, err := s.resolveAccountID(ctx, s.Deps.DB, userID)
+	if err != nil {
+		return EmptyLiveTimeEvent()
+	}
+	md := s.masterDB()
+	music := findMusicMaster(md, req.MusicMasterId)
+	rows, leaderPos := s.loadPartySlotsWithEquipment(s.Deps.DB, accountID, req.PartyId, false)
+	unit := s.buildActorUnitFromRows(rows, leaderPos, nil, music, req.SenseNotationMasterId, 0, false)
+	if unit == nil {
+		return EmptyLiveTimeEvent()
+	}
+	// Map TimingSeconds -> SenseTimingEvent in ascending second order.
+	secs := make([]int32, 0, len(unit.TimeEvents))
+	for sec := range unit.TimeEvents {
+		secs = append(secs, sec)
+	}
+	for i := 0; i < len(secs); i++ {
+		for j := i + 1; j < len(secs); j++ {
+			if secs[j] < secs[i] {
+				secs[i], secs[j] = secs[j], secs[i]
+			}
+		}
+	}
+	sensePos := map[int64]int32{}
+	for _, se := range unit.PossibleSenses {
+		for pos, act := range unit.Actors {
+			if act != nil && act.Id == se.OriginalActorId {
+				sensePos[se.Id] = pos
+				break
+			}
+		}
+	}
+	timings := make([]*protocol.SenseTimingEvent, 0, len(secs))
+	for _, sec := range secs {
+		ev := unit.TimeEvents[sec]
+		pos := int32(0)
+		if ev != nil && len(ev.SenseIds) > 0 {
+			pos = sensePos[ev.SenseIds[0]]
+		}
+		timings = append(timings, &protocol.SenseTimingEvent{
+			TimingSeconds: sec,
+			Position:      pos,
+			Event:         ev,
+		})
+	}
+	coolTimes := make([]*protocol.SenseCoolTime, 0, len(unit.Actors))
+	for pos := int32(1); pos <= 5; pos++ {
+		act := unit.Actors[pos]
+		if act == nil {
+			continue
+		}
+		ct := int32(0)
+		for _, se := range unit.PossibleSenses {
+			if se.OriginalActorId == act.Id {
+				ct = se.CoolTime
+				break
+			}
+		}
+		coolTimes = append(coolTimes, &protocol.SenseCoolTime{Position: pos, CoolTime: ct})
+	}
+	return &protocol.LiveTimeEvent{Timings: timings, CoolTimes: coolTimes}
 }
 
 func (s *Service) loadPartyCharacters(db *gorm.DB, accountID, partyID int64, isLesson bool) []characterInstanceRow {
-	const baseCols = `ci.id, ci.user_id, ci.protocol_object_id, ci.character_master_id, ci.character_base_id,
+	rows, _ := s.loadPartySlotsWithEquipment(db, accountID, partyID, isLesson)
+	return rows
+}
+
+func (s *Service) loadPartySlotsWithEquipment(db *gorm.DB, accountID, partyID int64, isLesson bool) ([]characterInstanceRow, int32) {
+	const equipCols = `ci.id, ci.user_id, ci.protocol_object_id, ci.character_master_id, ci.character_base_id,
 		ci.character_base_master_id, ci.level, ci.experience, ci.sense_level, ci.bloom_level, ci.awakening_level,
-		COALESCE(ci.favorite, false) AS favorite`
+		COALESCE(ci.favorite, false) AS favorite,
+		COALESCE(ps.position, 0) AS slot_position,
+		COALESCE(p.leader_position, 1) AS leader_position,
+		pi.poster_master_id AS poster_master_id,
+		COALESCE(pi.level, 1) AS poster_level,
+		COALESCE(pi.breakthrough_phase, 0) AS poster_breakthrough_phase,
+		ai.id AS accessory_instance_id,
+		ai.accessory_master_id AS accessory_master_id,
+		COALESCE(ai.level, 1) AS accessory_level,
+		ai.effect_ids_msgpack AS accessory_effect_ids`
 	var rows []characterInstanceRow
 	if isLesson && partyID <= 0 {
-		_ = db.Raw(`SELECT `+baseCols+` FROM character_instances ci WHERE ci.user_id = ? ORDER BY ci.id LIMIT 1`, accountID).Scan(&rows).Error
-		return rows
+		_ = db.Raw(`SELECT ci.id, ci.user_id, ci.protocol_object_id, ci.character_master_id, ci.character_base_id,
+			ci.character_base_master_id, ci.level, ci.experience, ci.sense_level, ci.bloom_level, ci.awakening_level,
+			COALESCE(ci.favorite, false) AS favorite
+			FROM character_instances ci WHERE ci.user_id = ? ORDER BY ci.id LIMIT 1`, accountID).Scan(&rows).Error
+		return rows, 1
 	}
 	if partyID > 0 {
-		_ = db.Raw(`SELECT `+baseCols+` FROM party_slots ps JOIN parties p ON p.id = ps.party_id
+		_ = db.Raw(`SELECT `+equipCols+`
+			FROM party_slots ps
+			JOIN parties p ON p.id = ps.party_id
 			JOIN character_instances ci ON ci.id = ps.character_instance_id
-			WHERE p.user_id = ? AND (p.protocol_object_id = ? OR p.id = ?) ORDER BY ps.position LIMIT 5`, accountID, partyID, partyID).Scan(&rows).Error
+			LEFT JOIN poster_instances pi ON pi.id = ps.poster_instance_id AND pi.user_id = p.user_id
+			LEFT JOIN accessory_instances ai ON ai.id = ps.accessory_instance_id AND ai.user_id = p.user_id
+			WHERE p.user_id = ? AND (p.protocol_object_id = ? OR p.id = ?)
+			ORDER BY ps.position LIMIT 5`, accountID, partyID, partyID).Scan(&rows).Error
 	}
 	if len(rows) == 0 {
-		limit := 5
-		_ = limit
-		_ = db.Raw(`SELECT `+baseCols+` FROM character_instances ci WHERE ci.user_id = ? ORDER BY ci.id LIMIT 5`, accountID).Scan(&rows).Error
+		_ = db.Raw(`SELECT ci.id, ci.user_id, ci.protocol_object_id, ci.character_master_id, ci.character_base_id,
+			ci.character_base_master_id, ci.level, ci.experience, ci.sense_level, ci.bloom_level, ci.awakening_level,
+			COALESCE(ci.favorite, false) AS favorite
+			FROM character_instances ci WHERE ci.user_id = ? ORDER BY ci.id LIMIT 5`, accountID).Scan(&rows).Error
+		return rows, 1
 	}
-	return rows
+	leaderPos := int32(1)
+	if rows[0].LeaderPosition > 0 && rows[0].LeaderPosition <= 5 {
+		leaderPos = rows[0].LeaderPosition
+	}
+	return rows, leaderPos
 }
 
 func (s *Service) startTripleCastSession(ctx context.Context, userID, liveMasterID, tripleCastMasterID int64) (*protocol.StartTripleCastLiveResult, error) {
@@ -377,7 +470,7 @@ func (s *Service) startTripleCastSession(ctx context.Context, userID, liveMaster
 			if len(rows) != 5 {
 				return ErrLiveConflict
 			}
-			base := s.buildActorUnitFromRows(rows, live, music, activeLiveID, false)
+			base := s.buildActorUnitFromRows(rows, 1, live, music, nil, activeLiveID, false)
 			for _, ch := range rows {
 				if seenChars[ch.ID] {
 					return ErrLiveConflict
@@ -412,7 +505,7 @@ func (s *Service) loadTripleCastPartyCharacters(db *gorm.DB, accountID, partyID 
 	return rows
 }
 
-func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *protocol.LiveMaster, music *protocol.MusicMaster, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
+func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, leaderPosition int32, live *protocol.LiveMaster, music *protocol.MusicMaster, senseNotationMasterID *int64, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
 	unit := EmptyLiveUnit(activeLiveID)
 	unit.BaseScorePercentage = 100
 	unit.MaxPrincipal = 1000
@@ -423,11 +516,37 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 	if isLesson {
 		unit.BaseScoreDifficultyAutoCoefficient = 1.05
 	}
+	if leaderPosition <= 0 || leaderPosition > 5 {
+		leaderPosition = 1
+	}
+
 	md := s.masterDB()
+	type slotEntry struct {
+		row            characterInstanceRow
+		pos            int32
+		actor          *protocol.Actor
+		cm             *protocol.CharacterMaster
+		sm             *protocol.SenseMaster
+		ctx            liveActorContext
+		posterSense    []*protocol.Effect
+		posterStart    []*protocol.Effect
+		posterPassive  []*protocol.Effect
+		accSense       []*protocol.Effect
+		accStart       []*protocol.Effect
+		accPassive     []*protocol.Effect
+		accSelectedIDs []int64
+	}
+
+	entries := make([]slotEntry, 0, len(rows))
+	partyContexts := make([]liveActorContext, 0, len(rows))
 	var totalStatus int32
-	var starActCond *protocol.StarActConditionMaster
+
+	// Pass 1: Build Actors and ActorContexts for all party slots.
 	for i, ch := range rows {
-		pos := int32(i + 1)
+		pos := ch.SlotPosition
+		if pos <= 0 || pos > 5 {
+			pos = int32(i + 1)
+		}
 		baseID := int64(0)
 		if ch.CharacterBaseMasterID != nil {
 			baseID = *ch.CharacterBaseMasterID
@@ -435,6 +554,7 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 			baseID = *ch.CharacterBaseID
 		}
 		var cm *protocol.CharacterMaster
+		var sm *protocol.SenseMaster
 		status := &protocol.Status{}
 		if md != nil && md.CharacterMaster != nil {
 			if found, ok := md.CharacterMaster.Find(ch.CharacterMasterID); ok {
@@ -444,6 +564,11 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 					status.Vocal = int32(float64(cm.MinLevelStatus.Vocal) * scale)
 					status.Expression = int32(float64(cm.MinLevelStatus.Expression) * scale)
 					status.Concentration = int32(float64(cm.MinLevelStatus.Concentration) * scale)
+				}
+				if md.SenseMaster != nil {
+					if foundSM, ok := md.SenseMaster.Find(cm.SenseMasterId); ok {
+						sm = &foundSM
+					}
 				}
 			}
 		}
@@ -471,90 +596,284 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 			SelectionType:         protocol.CharacterSelectionTypes_Primary,
 		}
 		unit.Actors[pos] = actor
+		senseType := protocol.SenseTypes_Support
+		if sm != nil {
+			senseType = sm.Type
+		}
+		actCtx := makeActorContext(md, actor, cm, senseType)
+		var accIDs []int64
+		if len(ch.AccessoryEffectIDs) > 0 {
+			_ = msgpack.Unmarshal(ch.AccessoryEffectIDs, &accIDs)
+		}
+		entries = append(entries, slotEntry{
+			row:            ch,
+			pos:            pos,
+			actor:          actor,
+			cm:             cm,
+			sm:             sm,
+			ctx:            actCtx,
+			accSelectedIDs: accIDs,
+		})
+		partyContexts = append(partyContexts, actCtx)
+	}
+	unit.TotalStatus = totalStatus
+	if len(entries) == 0 {
+		return unit
+	}
 
-		// Populate PossibleSenses from SenseMaster so the Unity LiveEngine can schedule senses.
-		if cm != nil && md != nil && md.SenseMaster != nil {
-			if sm, ok := md.SenseMaster.Find(cm.SenseMasterId); ok {
-				lightType := protocol.SenseLightTypes_Support
-				if sm.Type >= protocol.SenseTypes_Support && sm.Type <= protocol.SenseTypes_Special {
-					lightType = protocol.SenseLightTypes(sm.Type)
+	// Locate leader entry.
+	leaderIdx := 0
+	for i := range entries {
+		if entries[i].pos == leaderPosition {
+			leaderIdx = i
+			break
+		}
+	}
+	leader := &entries[leaderIdx]
+
+	// Pass 2: Resolve Passive & StartLive effects from Bloom, Posters, Accessories, and Leader Sense.
+	var allPassives []*protocol.Effect
+	var startEffects []*protocol.Effect
+	var openingLights []protocol.SenseLightTypes
+
+	appendStartOrOpening := func(effects []*protocol.Effect) {
+		for _, e := range effects {
+			if e == nil {
+				continue
+			}
+			if lt, isLight := lightTypeOfEffect(e.EffectTypes); isLight && len(e.Targets) > 0 && e.Targets[0].TargetActorId != nil {
+				cnt := int(e.Targets[0].Value)
+				for k := 0; k < cnt; k++ {
+					openingLights = append(openingLights, lt)
 				}
-				lightCount := sm.LightCount
-				if lightCount <= 0 {
-					lightCount = 1
+				continue
+			}
+			startEffects = append(startEffects, e)
+		}
+	}
+
+	for i := range entries {
+		e := &entries[i]
+		isLdr := e.pos == leader.pos
+		allPassives = append(allPassives, resolveBloomEffects(md, e.cm, e.row.BloomLevel, e.ctx, partyContexts, protocol.FireTimingTypes_Passive)...)
+		appendStartOrOpening(resolveBloomEffects(md, e.cm, e.row.BloomLevel, e.ctx, partyContexts, protocol.FireTimingTypes_StartLive))
+
+		if e.row.PosterMasterID != nil && *e.row.PosterMasterID > 0 {
+			ps, pst, pp := resolvePosterEffects(md, *e.row.PosterMasterID, e.row.PosterLevel, e.row.PosterBreakthroughPhase, isLdr, e.ctx, partyContexts)
+			e.posterSense, e.posterStart, e.posterPassive = ps, pst, pp
+			allPassives = append(allPassives, pp...)
+			appendStartOrOpening(pst)
+		}
+		if e.row.AccessoryMasterID != nil && *e.row.AccessoryMasterID > 0 {
+			var accInstID int64
+			if e.row.AccessoryInstanceID != nil {
+				accInstID = *e.row.AccessoryInstanceID
+			}
+			as, ast, ap := resolveAccessoryEffects(md, *e.row.AccessoryMasterID, e.row.AccessoryLevel, accInstID, e.accSelectedIDs, e.ctx, partyContexts)
+			e.accSense, e.accStart, e.accPassive = as, ast, ap
+			allPassives = append(allPassives, ap...)
+			appendStartOrOpening(ast)
+		}
+	}
+	if !isLesson {
+		allPassives = append(allPassives, resolveLeaderEffects(md, leader.cm, partyContexts, protocol.FireTimingTypes_Passive)...)
+		appendStartOrOpening(resolveLeaderEffects(md, leader.cm, partyContexts, protocol.FireTimingTypes_StartLive))
+		unit.StartEffects = startEffects
+		unit.MaxPrincipal = 1000 + int32(sumPassiveEffect(allPassives, 41, nil))
+	} else {
+		unit.StartEffects = []*protocol.Effect{}
+		unit.MaxPrincipal = 0
+	}
+
+	// Pass 3: Build PossibleSenses with full PreSenseEffect, SenseEffect.EffectBranches, PosterEffect, AccessoryEffect.
+	for i := range entries {
+		e := &entries[i]
+		if e.sm == nil {
+			continue
+		}
+		aid := e.actor.Id
+		selfLights := int32(sumPassiveEffect(allPassives, 13, &aid))
+		ctReduce := int32(sumPassiveEffect(allPassives, 20, &aid))
+		pBonus := sumPassiveEffect(allPassives, 40, &aid)
+
+		var extraLights []protocol.SenseLightTypes
+		for _, pe := range allPassives {
+			if pe == nil {
+				continue
+			}
+			if lt, ok := lightTypeOfEffect(pe.EffectTypes); ok {
+				cnt := int(sumPassiveEffect([]*protocol.Effect{pe}, pe.EffectTypes, &aid))
+				for k := 0; k < cnt; k++ {
+					extraLights = append(extraLights, lt)
 				}
-				lights := make([]protocol.SenseLightTypes, lightCount)
-				for k := range lights {
-					lights[k] = lightType
-				}
-				scoreFactor := sm.AcquirableScorePercent + sm.ScoreUpPerLevel*(senseLvl-1)
-				unit.PossibleSenses = append(unit.PossibleSenses, &protocol.Sense{
-					Id:               actor.Id,
-					ActorId:          actor.Id,
-					CoolTime:         sm.CoolTime,
-					SenseType:        sm.Type,
-					AcquirableLights: lights,
-					PreSenseEffect:   []*protocol.Effect{},
-					SenseEffect: &protocol.SenseEffect{
-						ScoreFactor:     scoreFactor,
-						Principal:       sm.AcquirableGauge,
-						BranchCondition: protocol.BranchConditionTypes(sm.BranchCondition1),
-						EffectBranches:  []*protocol.EffectBranch{},
-					},
-					PosterEffect:       []*protocol.Effect{},
-					AccessoryEffect:    []*protocol.Effect{},
-					CombinationSenseId: []int64{},
-					SenseMasterId:      sm.Id,
-					OriginalActorId:    actor.Id,
-				})
 			}
 		}
 
-		// Populate leader StarAct and StarActSenseLightCount from Position 1.
-		if pos == 1 {
-			unit.StarAct.ActorId = actor.Id
-			if cm != nil && md != nil && md.StarActMaster != nil {
-				samID := cm.StarActMasterId
-				if ch.AwakeningLevel > 0 && cm.AwakenStarActMasterId != nil && *cm.AwakenStarActMasterId > 0 {
-					samID = *cm.AwakenStarActMasterId
-				}
-				if sam, ok := md.StarActMaster.Find(samID); ok {
-					unit.StarAct.ScoreFactor = sam.AcquirableScorePercent + sam.ScoreUpPerLevel*liveMaxInt32(ch.BloomLevel, 0)
-					unit.StarAct.BranchCondition = protocol.BranchConditionTypes(sam.BranchCondition1)
-					if md.StarActConditionMaster != nil {
-						if sac, ok := md.StarActConditionMaster.Find(sam.StarActConditionMasterId); ok {
-							sacCopy := sac
-							starActCond = &sacCopy
-							totalLights := sac.FreeLight + sac.SupportLight + sac.ControlLight + sac.AmplificationLight + sac.SpecialLight
-							if totalLights > 0 {
-								unit.StarActSenseLightCount = totalLights
-							}
+		lightType := protocol.SenseLightTypes_Support
+		if e.sm.Type >= protocol.SenseTypes_Support && e.sm.Type <= protocol.SenseTypes_Special {
+			lightType = protocol.SenseLightTypes(e.sm.Type)
+		}
+		lightCount := e.sm.LightCount + selfLights
+		if lightCount <= 0 {
+			lightCount = 1
+		}
+		lights := make([]protocol.SenseLightTypes, 0, int(lightCount)+len(extraLights))
+		for k := int32(0); k < lightCount; k++ {
+			lights = append(lights, lightType)
+		}
+		lights = append(lights, extraLights...)
+
+		senseLvl := liveMaxInt32(e.actor.SenseLevel, 1)
+		coolTime := e.sm.CoolTime - ctReduce
+		if coolTime < 1 {
+			coolTime = 1
+		}
+		scoreFactor := e.sm.AcquirableScorePercent + e.sm.ScoreUpPerLevel*(senseLvl-1)
+
+		preEffects := resolveSensePreEffects(md, e.sm, senseLvl, e.ctx, partyContexts)
+		branches := resolveSenseBranches(md, e.sm, senseLvl, e.ctx, partyContexts)
+		posterEff := e.posterSense
+		if posterEff == nil {
+			posterEff = []*protocol.Effect{}
+		}
+		accEff := e.accSense
+		if accEff == nil {
+			accEff = []*protocol.Effect{}
+		}
+		principal := openingPrincipal(e.sm.AcquirableGauge, pBonus)
+		branchCond := protocol.BranchConditionTypes(e.sm.BranchCondition1)
+		if isLesson {
+			principal = 0
+			branchCond = 0
+			branches = []*protocol.EffectBranch{}
+			preEffects = []*protocol.Effect{}
+			posterEff = []*protocol.Effect{}
+			accEff = []*protocol.Effect{}
+		}
+
+		unit.PossibleSenses = append(unit.PossibleSenses, &protocol.Sense{
+			Id:               e.actor.Id * 100,
+			ActorId:          e.actor.Id,
+			CoolTime:         coolTime,
+			SenseType:        e.sm.Type,
+			AcquirableLights: lights,
+			PreSenseEffect:   preEffects,
+			SenseEffect: &protocol.SenseEffect{
+				ScoreFactor:     scoreFactor,
+				Principal:       principal,
+				BranchCondition: branchCond,
+				EffectBranches:  branches,
+			},
+			PosterEffect:       posterEff,
+			AccessoryEffect:    accEff,
+			CombinationSenseId: []int64{},
+			SenseMasterId:      e.sm.Id,
+			OriginalActorId:    e.actor.Id,
+		})
+	}
+
+	// Pass 4: Resolve leader StarAct and StarActConditionMaster.
+	var starActCond *protocol.StarActConditionMaster
+	if !isLesson {
+		unit.StarAct.ActorId = leader.actor.Id
+		if leader.cm != nil && md != nil && md.StarActMaster != nil {
+			samID := leader.cm.StarActMasterId
+			if leader.row.AwakeningLevel > 0 && leader.cm.AwakenStarActMasterId != nil && *leader.cm.AwakenStarActMasterId > 0 {
+				samID = *leader.cm.AwakenStarActMasterId
+			}
+			if sam, ok := md.StarActMaster.Find(samID); ok {
+				unit.StarAct.ScoreFactor = sam.AcquirableScorePercent + sam.ScoreUpPerLevel*liveMaxInt32(leader.row.BloomLevel, 0)
+				unit.StarAct.BranchCondition = protocol.BranchConditionTypes(sam.BranchCondition1)
+				unit.StarAct.EffectBranches = resolveStarActBranches(md, &sam, liveMaxInt32(leader.row.BloomLevel+1, 1), leader.ctx, partyContexts)
+				if md.StarActConditionMaster != nil {
+					if sac, ok := md.StarActConditionMaster.Find(sam.StarActConditionMasterId); ok {
+						sacCopy := sac
+						// Apply passive light-requirement reductions (EffectTypes 42..45) for leader.
+						ldrID := leader.actor.Id
+						if sacCopy.SupportLight > 0 {
+							sacCopy.SupportLight = liveMaxInt32(sacCopy.SupportLight-int32(sumPassiveEffect(allPassives, 42, &ldrID)), 1)
+						}
+						if sacCopy.ControlLight > 0 {
+							sacCopy.ControlLight = liveMaxInt32(sacCopy.ControlLight-int32(sumPassiveEffect(allPassives, 43, &ldrID)), 1)
+						}
+						if sacCopy.AmplificationLight > 0 {
+							sacCopy.AmplificationLight = liveMaxInt32(sacCopy.AmplificationLight-int32(sumPassiveEffect(allPassives, 44, &ldrID)), 1)
+						}
+						if sacCopy.SpecialLight > 0 {
+							sacCopy.SpecialLight = liveMaxInt32(sacCopy.SpecialLight-int32(sumPassiveEffect(allPassives, 45, &ldrID)), 1)
+						}
+						starActCond = &sacCopy
+						totalLights := sacCopy.FreeLight + sacCopy.SupportLight + sacCopy.ControlLight + sacCopy.AmplificationLight + sacCopy.SpecialLight
+						if totalLights > 0 {
+							unit.StarActSenseLightCount = totalLights
 						}
 					}
 				}
 			}
 		}
+	} else {
+		unit.StarActSenseLightCount = 0
 	}
-	unit.TotalStatus = totalStatus
-	populateLiveUnitTimeEvents(unit, music, starActCond)
+
+	wrongLightConversions := map[int64]int32{}
+	for _, pe := range allPassives {
+		if pe == nil || pe.EffectTypes != 19 {
+			continue
+		}
+		for _, t := range pe.Targets {
+			if t != nil && t.TargetActorId != nil && int32(t.Value) > wrongLightConversions[*t.TargetActorId] {
+				wrongLightConversions[*t.TargetActorId] = int32(t.Value)
+			}
+		}
+	}
+
+	populateLiveUnitTimeEvents(md, unit, music, senseNotationMasterID, starActCond, openingLights, wrongLightConversions)
 	return unit
 }
 
 var normalLiveDefaultSensePositions = [8]int32{1, 2, 3, 4, 5, 3, 2, 1}
 
 // populateLiveUnitTimeEvents builds the exact Sense and StarAct TimingEvent map
-// matching the 8-slot default Sense axis (positions 1,2,3,4,5,3,2,1 at musicTime/9 intervals).
-func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMaster, cond *protocol.StarActConditionMaster) {
+// matching the 8-slot default Sense axis or custom SenseNotationMaster schedule.
+func populateLiveUnitTimeEvents(md *protocol.MasterDatabase, unit *protocol.LiveUnit, music *protocol.MusicMaster, senseNotationMasterID *int64, cond *protocol.StarActConditionMaster, openingLights []protocol.SenseLightTypes, wrongLightConversions map[int64]int32) {
 	if unit == nil || len(unit.PossibleSenses) == 0 {
 		return
 	}
-	duration := int32(120)
-	if music != nil && music.MusicTimeSecond > 0 {
-		duration = music.MusicTimeSecond
+	type schedEntry struct {
+		pos int32
+		sec int32
 	}
-	interval := duration / int32(len(normalLiveDefaultSensePositions)+1)
-	if interval <= 0 {
-		return
+	var schedule []schedEntry
+	if senseNotationMasterID != nil && *senseNotationMasterID > 0 && md != nil && md.SenseNotationMaster != nil {
+		if notation, ok := md.SenseNotationMaster.Find(*senseNotationMasterID); ok {
+			seenSec := map[int32]bool{}
+			for _, d := range notation.Details {
+				if d != nil && d.Position >= 1 && d.Position <= 5 && d.TimingSecond > 0 && !seenSec[d.TimingSecond] {
+					seenSec[d.TimingSecond] = true
+					schedule = append(schedule, schedEntry{pos: d.Position, sec: d.TimingSecond})
+				}
+			}
+			for i := 0; i < len(schedule); i++ {
+				for j := i + 1; j < len(schedule); j++ {
+					if schedule[j].sec < schedule[i].sec {
+						schedule[i], schedule[j] = schedule[j], schedule[i]
+					}
+				}
+			}
+		}
+	}
+	if len(schedule) == 0 {
+		duration := int32(120)
+		if music != nil && music.MusicTimeSecond > 0 {
+			duration = music.MusicTimeSecond
+		}
+		interval := duration / int32(len(normalLiveDefaultSensePositions)+1)
+		if interval <= 0 {
+			return
+		}
+		for idx, pos := range normalLiveDefaultSensePositions {
+			schedule = append(schedule, schedEntry{pos: pos, sec: interval * int32(idx+1)})
+		}
 	}
 
 	required := map[protocol.SenseLightTypes]int32{}
@@ -595,7 +914,7 @@ func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMa
 		}
 		freeCount = 0
 	}
-	grantLights := func(lights []protocol.SenseLightTypes) ([]protocol.SenseLightTypes, bool) {
+	grantLights := func(lights []protocol.SenseLightTypes, conversions int32) ([]protocol.SenseLightTypes, bool) {
 		granted := make([]protocol.SenseLightTypes, 0, len(lights))
 		if requiredCount <= 0 {
 			return granted, false
@@ -614,6 +933,10 @@ func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMa
 				freeCount++
 				accepted = true
 				added = light
+			} else if conversions > 0 {
+				conversions--
+				accepted = true
+				added = protocol.SenseLightTypes_Variable
 			}
 			if accepted {
 				currentLights = append(currentLights, added)
@@ -627,15 +950,61 @@ func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMa
 		return granted, false
 	}
 
+	if len(openingLights) > 0 {
+		granted, isStarAct := grantLights(openingLights, 0)
+		unit.TimeEvents[0] = &protocol.TimingEvent{
+			TotalSenseLights: append([]protocol.SenseLightTypes(nil), currentLights...),
+			GrantSenseLights: granted,
+			IsStarAct:        isStarAct,
+			LostLights:       false,
+			AcquirableLights: append([]protocol.SenseLightTypes(nil), openingLights...),
+			SenseIds:         []int64{},
+			SenseVoiceIds:    []int64{},
+			SenseMasterId:    0,
+		}
+	}
+
 	sensesByActor := map[int64][]*protocol.Sense{}
 	for _, se := range unit.PossibleSenses {
 		sensesByActor[se.OriginalActorId] = append(sensesByActor[se.OriginalActorId], se)
 	}
 	lastFired := map[[2]int64]int32{}
 
-	for idx, pos := range normalLiveDefaultSensePositions {
-		timingSec := interval * int32(idx+1)
-		actor := unit.Actors[pos]
+	firstRecast := func(branches []*protocol.EffectBranch) *protocol.Effect {
+		if len(branches) == 0 || branches[0] == nil {
+			return nil
+		}
+		for _, e := range branches[0].SenseEffects {
+			if e != nil && e.EffectTypes == 21 {
+				return e
+			}
+		}
+		return nil
+	}
+	applyRecast := func(eff *protocol.Effect) {
+		if eff == nil {
+			return
+		}
+		for _, t := range eff.Targets {
+			if t == nil || t.TargetActorId == nil {
+				continue
+			}
+			tid := *t.TargetActorId
+			delta := int32(t.Value)
+			for j := int64(0); ; j++ {
+				prev, ok := lastFired[[2]int64{tid, j}]
+				if !ok {
+					break
+				}
+				lastFired[[2]int64{tid, j}] = prev - delta
+			}
+		}
+	}
+	starActRecast := firstRecast(unit.StarAct.EffectBranches)
+
+	for _, slot := range schedule {
+		timingSec := slot.sec
+		actor := unit.Actors[slot.pos]
 		if actor == nil {
 			continue
 		}
@@ -684,8 +1053,14 @@ func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMa
 			continue
 		}
 
-		granted, isStarAct := grantLights(se.AcquirableLights)
+		granted, isStarAct := grantLights(se.AcquirableLights, wrongLightConversions[se.ActorId])
+		if se.SenseEffect != nil {
+			applyRecast(firstRecast(se.SenseEffect.EffectBranches))
+		}
 		lastFired[[2]int64{actor.Id, int64(pickedIdx)}] = timingSec
+		if isStarAct {
+			applyRecast(starActRecast)
+		}
 		senseIDs := append([]int64{se.Id}, se.CombinationSenseId...)
 		unit.TimeEvents[timingSec] = &protocol.TimingEvent{
 			TotalSenseLights: append([]protocol.SenseLightTypes(nil), currentLights...),
@@ -738,16 +1113,25 @@ func jsonBoolVal(m map[string]any, keys ...string) bool {
 }
 
 type characterInstanceRow struct {
-	ID                    int64  `gorm:"column:id"`
-	UserID                int64  `gorm:"column:user_id"`
-	ProtocolObjectID      int64  `gorm:"column:protocol_object_id"`
-	CharacterMasterID     int64  `gorm:"column:character_master_id"`
-	CharacterBaseID       *int64 `gorm:"column:character_base_id"`
-	CharacterBaseMasterID *int64 `gorm:"column:character_base_master_id"`
-	Level                 int32  `gorm:"column:level"`
-	Experience            int64  `gorm:"column:experience"`
-	SenseLevel            int32  `gorm:"column:sense_level"`
-	BloomLevel            int32  `gorm:"column:bloom_level"`
-	AwakeningLevel        int32  `gorm:"column:awakening_level"`
-	Favorite              bool   `gorm:"column:favorite"`
+	ID                      int64  `gorm:"column:id"`
+	UserID                  int64  `gorm:"column:user_id"`
+	ProtocolObjectID        int64  `gorm:"column:protocol_object_id"`
+	CharacterMasterID       int64  `gorm:"column:character_master_id"`
+	CharacterBaseID         *int64 `gorm:"column:character_base_id"`
+	CharacterBaseMasterID   *int64 `gorm:"column:character_base_master_id"`
+	Level                   int32  `gorm:"column:level"`
+	Experience              int64  `gorm:"column:experience"`
+	SenseLevel              int32  `gorm:"column:sense_level"`
+	BloomLevel              int32  `gorm:"column:bloom_level"`
+	AwakeningLevel          int32  `gorm:"column:awakening_level"`
+	Favorite                bool   `gorm:"column:favorite"`
+	SlotPosition            int32  `gorm:"column:slot_position"`
+	LeaderPosition          int32  `gorm:"column:leader_position"`
+	PosterMasterID          *int64 `gorm:"column:poster_master_id"`
+	PosterLevel             int32  `gorm:"column:poster_level"`
+	PosterBreakthroughPhase int32  `gorm:"column:poster_breakthrough_phase"`
+	AccessoryInstanceID     *int64 `gorm:"column:accessory_instance_id"`
+	AccessoryMasterID       *int64 `gorm:"column:accessory_master_id"`
+	AccessoryLevel          int32  `gorm:"column:accessory_level"`
+	AccessoryEffectIDs      []byte `gorm:"column:accessory_effect_ids"`
 }

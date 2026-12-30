@@ -355,11 +355,12 @@ func (h *handler) registerTimingAndMusicRoutes(r *gin.Engine) {
 			httpwire.WriteOKWithStatus(c, http.StatusUnauthorized, (*protocol.LiveTimeEvent)(nil))
 			return
 		}
-		if _, err := httpwire.BindMsgPackBody[protocol.CalculateTimeEventPayload](c); err != nil {
+		req, err := httpwire.BindMsgPackBody[protocol.CalculateTimeEventPayload](c)
+		if err != nil {
 			httpwire.WriteOKCompressedWithStatus(c, http.StatusBadRequest, (*protocol.LiveTimeEvent)(nil), []any{}, []any{}, []any{}, false, false)
 			return
 		}
-		httpwire.WriteOKCompressed(c, CalculateTimingEvents(), []any{}, []any{}, []any{}, false, false)
+		httpwire.WriteOKCompressed(c, ls.BuildTimingEventsForParty(c.Request.Context(), p.PublicUserID, req), []any{}, []any{}, []any{}, false, false)
 	})
 
 	g.POST("/CalculateLessonTimingEvents", func(c *gin.Context) {
