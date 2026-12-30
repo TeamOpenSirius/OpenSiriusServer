@@ -296,9 +296,9 @@ func (h *handler) registerStandardStartRoutes(r *gin.Engine) {
 					if updatedUser == nil {
 						updatedUser = ls.LiveStartUser(c.Request.Context(), p.PublicUserID)
 					}
-					updates := make([]any, 0, 1)
+					updates := make([]protocol.IDataObjectUnion, 0, 1)
 					if updatedUser != nil {
-						updates = append(updates, updatedUser)
+						updates = append(updates, protocol.IDataObjectUnion{Key: 0, Value: updatedUser})
 					}
 					_ = apiwire.Result{
 						StatusCode: http.StatusOK,
@@ -318,9 +318,9 @@ func (h *handler) registerStandardStartRoutes(r *gin.Engine) {
 				return
 			}
 			updatedUser := ls.LiveStartUser(c.Request.Context(), p.PublicUserID)
-			updates := make([]any, 0, 1)
+			updates := make([]protocol.IDataObjectUnion, 0, 1)
 			if updatedUser != nil {
-				updates = append(updates, updatedUser)
+				updates = append(updates, protocol.IDataObjectUnion{Key: 0, Value: updatedUser})
 			}
 			httpwire.WriteOK(c, unit, updates, []any{}, []any{})
 		}

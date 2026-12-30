@@ -378,7 +378,7 @@ func (s *Service) WatchTheaterStory(ctx context.Context, accountID, theaterStory
 		hasRead := hasNoPrereq
 		if !hasRead && len(requiredIDs) > 0 {
 			var cnt int64
-			if err := tx.WithContext(ctx).Raw(`SELECT count(*) FROM story_episode_states WHERE user_id = ? AND episode_master_id IN ? AND status >= 2`, accountID, requiredIDs).Scan(&cnt).Error; err != nil {
+			if err := tx.WithContext(ctx).Raw(`SELECT count(*) FROM story_episode_states WHERE user_id = ? AND episode_master_id IN ? AND status >= 1`, accountID, requiredIDs).Scan(&cnt).Error; err != nil {
 				return err
 			}
 			hasRead = cnt > 0
