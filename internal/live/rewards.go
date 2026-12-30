@@ -617,12 +617,14 @@ func (s *Service) finishLivePhaseThree(r *finishLiveRun) error {
 		}
 		var rankBefore, ptBefore int32
 		if charBaseID > 0 {
-			var linkRow struct {
-				StarRank  int32 `gorm:"column:star_rank"`
-				StarPoint int32 `gorm:"column:star_point"`
+			var charRow struct {
+				StarRank       int32 `gorm:"column:star_rank"`
+				TotalStarPoint int64 `gorm:"column:total_star_point"`
 			}
-			_ = tx.Raw(`SELECT COALESCE(star_rank, 1) AS star_rank, COALESCE(star_point, 0) AS star_point FROM character_links WHERE user_id = ? AND character_base_master_id = ? LIMIT 1`, accountID, charBaseID).Scan(&linkRow).Error
-			rankBefore, ptBefore = linkRow.StarRank, linkRow.StarPoint
+			if err := tx.Raw(`SELECT COALESCE(MAX(star_rank), 1) AS star_rank, COALESCE(MAX(total_star_point), 0) AS total_star_point FROM character_instances WHERE user_id = ? AND character_base_master_id = ?`, accountID, charBaseID).Scan(&charRow).Error; err != nil {
+				return err
+			}
+			rankBefore, ptBefore = charRow.StarRank, int32(charRow.TotalStarPoint)
 		}
 		var prevBest int64
 		_ = tx.Raw(`SELECT COALESCE(MAX(best_score), 0) FROM daily_lesson_states WHERE user_id = ? AND lesson_master_id = ?`, accountID, r.liveMasterID).Row().Scan(&prevBest)
