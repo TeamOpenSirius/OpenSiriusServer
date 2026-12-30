@@ -5,7 +5,7 @@ import (
 	"fmt"
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"sync"
@@ -53,7 +53,7 @@ type MultiLiveHub struct {
 	nextMatchID atomic.Int64
 }
 
-// NewMultiLiveHub constructs and registers all IMultiLiveHub methods from pkg/protocol.
+// NewMultiLiveHub constructs and registers all IMultiLiveHub methods from internal/protocol.
 func NewMultiLiveHub(svc *deps.Deps) *MultiLiveHub {
 	h := &MultiLiveHub{
 		svc:   svc,

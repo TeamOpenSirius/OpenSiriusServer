@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/model"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/vmihailenco/msgpack/v5"
 	"golang.org/x/text/unicode/norm"
 	"gorm.io/gorm"

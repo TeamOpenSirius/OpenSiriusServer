@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 )
 
 /////////////////// Character and Lesson Snapshot Objects ///////////////////

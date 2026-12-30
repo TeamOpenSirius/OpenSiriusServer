@@ -6,7 +6,7 @@ import (
 	"fmt"
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"time"
@@ -32,7 +32,7 @@ type CircleHub struct {
 	hub *magicgonion.HubBuilder
 }
 
-// NewCircleHub constructs and registers all ICircleHub methods from pkg/protocol.
+// NewCircleHub constructs and registers all ICircleHub methods from internal/protocol.
 
 func NewCircleHub(svc *deps.Deps) *CircleHub {
 	h := &CircleHub{

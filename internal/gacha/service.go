@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/db"
 	"gorm.io/gorm"
 )
 

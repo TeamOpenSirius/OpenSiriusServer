@@ -2,12 +2,12 @@
 
 `OpenSiriusServer` persists accounts, sessions, player state, social graphs, and
 live-service state in PostgreSQL. The schema is installed and evolved entirely
-through **79 embedded SQL migration files** in `pkg/db/migrations/`, executed by
-the Go migration runner in `pkg/db/migrate.go`.
+through **79 embedded SQL migration files** in `internal/db/migrations/`, executed by
+the Go migration runner in `internal/db/migrate.go`.
 
 ## 1. Migration Model
 
-`pkg/db/migrate.go` embeds `migrations/*.sql` at compile time via `go:embed`.
+`internal/db/migrate.go` embeds `migrations/*.sql` at compile time via `go:embed`.
 `Migrate(ctx, gdb)`:
 
 1. Creates `sirius_schema_migrations (version text PRIMARY KEY, applied_at bigint)`
@@ -187,7 +187,7 @@ numbers for `auth_accounts.public_user_id`.
 
 ## 6. Transactions and `WithSerializableTx`
 
-`pkg/db/tx.go` provides two transaction helpers on GORM connections:
+`internal/db/tx.go` provides two transaction helpers on GORM connections:
 
 - `WithTx(ctx, db, fn)`: standard `db.WithContext(ctx).Transaction(fn)` at the
   driver default isolation level. Used for routine multi-row account creation,

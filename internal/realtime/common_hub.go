@@ -5,9 +5,9 @@ import (
 	"errors"
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/auth"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/model"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -47,7 +47,7 @@ type CommonHub struct {
 	members map[string]struct{}
 }
 
-// NewCommonHub constructs and registers all ICommonHub methods from pkg/protocol.
+// NewCommonHub constructs and registers all ICommonHub methods from internal/protocol.
 func NewCommonHub(svc *deps.Deps) *CommonHub {
 	h := &CommonHub{
 		svc:     svc,

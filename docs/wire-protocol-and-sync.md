@@ -15,7 +15,7 @@ X-FM: 0
 ```
 
 The response body is **five concatenated MessagePack values** written to one
-contiguous byte stream (`pkg/apiwire/wire.go`). There is no outer array and no
+contiguous byte stream (`internal/apiwire/wire.go`). There is no outer array and no
 length prefix around the stream:
 
 | Position | Segment | Default when empty | Typical contents |
@@ -92,7 +92,7 @@ enforces a 256 MiB uncompressed-size safety cap.
 ## 3. Union Framing: IDataObject and INotificationObject
 
 Polymorphic protocol objects are encoded with a two-element MessagePack array
-(`pkg/protocol/unions_gen.go`):
+(`internal/protocol/unions_gen.go`):
 
 ```text
 [tag: int32, value: object]
@@ -133,10 +133,10 @@ boolean success flag leaves the client cache stale until another snapshot.
 
 Persistent timestamps in PostgreSQL are generally Unix epoch milliseconds. The
 wire model, however, expects certain profile/activity timestamps to carry the
-**JST wall-clock fields tagged as UTC** (`pkg/core/wiretime.go`).
+**JST wall-clock fields tagged as UTC** (`internal/core/wiretime.go`).
 
 `JSTWireTimeFromMs(ms)` converts Unix milliseconds into `Asia`+`09:00` local time
-using the fixed zone `JST = UTC+9` (`pkg/core/clock.go`), extracts year, month, day,
+using the fixed zone `JST = UTC+9` (`internal/core/clock.go`), extracts year, month, day,
 hour, minute, second, and nanosecond, and reconstructs a `time.Time` in `time.UTC`.
 Consequently, `12:00 JST` (`03:00 UTC`) is emitted on the wire as `12:00 UTC`.
 

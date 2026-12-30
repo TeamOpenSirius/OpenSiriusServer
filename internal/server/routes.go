@@ -17,7 +17,7 @@ import (
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/poster"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/shop"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/userdata"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

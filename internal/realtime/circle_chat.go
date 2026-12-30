@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/grpc/codes"
 	"strings"

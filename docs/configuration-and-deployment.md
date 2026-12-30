@@ -38,7 +38,7 @@ log:
 
 ## `config.yaml` Field Reference
 
-The canonical schema lives in `pkg/config/config.go`.
+The canonical schema lives in `internal/config/config.go`.
 
 | YAML path | Go field / type | Default | Description |
 | --- | --- | --- | --- |
@@ -73,13 +73,13 @@ Point `database.dsn` at that database. For local Unix-socket or loopback connect
 
 ### Pool and Transaction Behavior
 
-`pkg/db.Open` opens a GORM session over `pgx` using GORM's default SQL logger (`Warn` in release mode, `Info` in debug mode, which logs SQL statements and parameters — prefer `release` outside development). `pkg/db.Open` does not override `sql.DB` pool limits, so Go's standard `database/sql` defaults apply (unbounded max open connections, 2 idle connections, unlimited connection lifetime). Under heavy load, bound PostgreSQL `max_connections` appropriately or tune pool limits in a custom bootstrap using `gdb.DB()` (`SetMaxOpenConns`, `SetMaxIdleConns`, `SetConnMaxLifetime`).
+`internal/db.Open` opens a GORM session over `pgx` using GORM's default SQL logger (`Warn` in release mode, `Info` in debug mode, which logs SQL statements and parameters — prefer `release` outside development). `internal/db.Open` does not override `sql.DB` pool limits, so Go's standard `database/sql` defaults apply (unbounded max open connections, 2 idle connections, unlimited connection lifetime). Under heavy load, bound PostgreSQL `max_connections` appropriately or tune pool limits in a custom bootstrap using `gdb.DB()` (`SetMaxOpenConns`, `SetMaxIdleConns`, `SetConnMaxLifetime`).
 
 Domain code should use `Deps.WithTx` for atomic multi-row writes and `Deps.WithSerializableTx` where concurrent read-modify-write cycles can conflict; the latter retries up to 3 attempts on SQLSTATE `40001`.
 
 ### Embedded Schema Migrations
 
-Schema migrations live in `pkg/db/migrations/*.sql` and are embedded into the binary with `go:embed`. The exported helper:
+Schema migrations live in `internal/db/migrations/*.sql` and are embedded into the binary with `go:embed`. The exported helper:
 
 ```go
 err := db.Migrate(ctx, gdb)
@@ -87,7 +87,7 @@ err := db.Migrate(ctx, gdb)
 
 creates the bookkeeping table `sirius_schema_migrations(version, applied_at)` if needed, reads already-applied filenames, sorts migration filenames lexicographically, and applies each unapplied file inside its own transaction together with the bookkeeping insert. A failed migration rolls back its transaction and stops at that file, making re-runs safe after fixing the cause.
 
-**Important:** `pkg/server.NewApp` opens the GORM pool but does **not** call `db.Migrate` itself. Run migrations before serving traffic — either from a small bootstrap wrapper binary that calls `db.Open` then `db.Migrate` before `server.NewApp`, or as a pre-deployment step against the same DSN. Keep migrations running as the table owner so subsequent `ALTER`/`CREATE` statements succeed.
+**Important:** `internal/server.NewApp` opens the GORM pool but does **not** call `db.Migrate` itself. Run migrations before serving traffic — either from a small bootstrap wrapper binary that calls `db.Open` then `db.Migrate` before `server.NewApp`, or as a pre-deployment step against the same DSN. Keep migrations running as the table owner so subsequent `ALTER`/`CREATE` statements succeed.
 
 ## MasterData and Episode Storage Layout
 
@@ -205,7 +205,7 @@ StreamingHub connections are long-lived bidirectional streams: configure long gR
 
 ### Structured Logs
 
-`pkg/core.NewLogger` builds a `zap.Logger`:
+`internal/core.NewLogger` builds a `zap.Logger`:
 
 - `format: "json"` emits structured production JSON — preferred under `systemd`/`journald` so fields (`addr`, `method`, error strings) remain queryable and no ANSI color escapes pollute log collectors.
 - `format: "console"` uses development console encoding with capitalized color levels — convenient for local terminals.

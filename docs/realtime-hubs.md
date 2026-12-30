@@ -4,7 +4,7 @@
 MagicGonion (`github.com/TeamOpenSirius/MagicGonion`), a Go implementation of the
 MagicOnion StreamingHub protocol. Hub implementations live in
 `internal/realtime/`; method and receiver names are centralized in
-`pkg/protocol/realtime_methods_gen.go` and must remain byte-for-byte stable so
+`internal/protocol/realtime_methods_gen.go` and must remain byte-for-byte stable so
 their 32-bit method hashes do not change.
 
 ## Transport, Framing, and Dispatch

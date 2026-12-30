@@ -2,7 +2,7 @@ package realtime
 
 import (
 	"fmt"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"sort"
 	"time"
 )

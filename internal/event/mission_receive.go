@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	dbpkg "github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	dbpkg "github.com/TeamOpenSirius/OpenSiriusServer/internal/db"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/vmihailenco/msgpack/v5"
 	"gorm.io/gorm"
 )

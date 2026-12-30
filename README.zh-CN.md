@@ -21,12 +21,12 @@
 ## 特性
 
 - **HTTP API**：Go 1.25+ + [Gin](https://github.com/gin-gonic/gin)，按业务领域拆分为 13 个无环垂直分包，覆盖 397 条路由绑定
-- **持久化**：PostgreSQL（[GORM](https://gorm.io) + `pgx/v5`），内嵌 79 个 SQL 迁移脚本（`pkg/db/migrations/`）与可串行化事务重试机制
-- **线协议**：`application/vnd.msgpack` 5 段式响应流（`faults` / `payload` / `updates` / `deletes` / `effects`），支持 `Lz4Block` / `Lz4BlockArray` 压缩（`pkg/apiwire`）
+- **持久化**：PostgreSQL（[GORM](https://gorm.io) + `pgx/v5`），内嵌 79 个 SQL 迁移脚本（`internal/db/migrations/`）与可串行化事务重试机制
+- **线协议**：`application/vnd.msgpack` 5 段式响应流（`faults` / `payload` / `updates` / `deletes` / `effects`），支持 `Lz4Block` / `Lz4BlockArray` 压缩（`internal/apiwire`）
 - **强类型协议与主数据**：强类型枚举、模型、`[Union]` 多态（`IDataObject`、`INotificationObject`），并基于 [`github.com/TeamOpenSirius/MasterGory`](https://github.com/TeamOpenSirius/MasterGory) 实现无锁原子 `MasterDatabase` 热更新
 - **实时服务**：基于 [`github.com/TeamOpenSirius/MagicGonion`](https://github.com/TeamOpenSirius/MagicGonion) 的 gRPC + MessagePack StreamingHub（`ICommonHub`、`ICircleHub`、`IMultiLiveHub`）
-- **日志与游戏时钟**：[Zap](https://github.com/uber-go/zap) 结构化日志与 JST 游戏日时钟工具（`pkg/core`）
-- **可组合扩展**：导出 `pkg/server.App`，支持按需挂载自定义中间件、路由、Hub Filter 与后台任务
+- **日志与游戏时钟**：[Zap](https://github.com/uber-go/zap) 结构化日志与 JST 游戏日时钟工具（`internal/core`）
+- **可组合运行时**：`internal/server.App` 支持按需挂载自定义中间件、路由、Hub Filter 与后台任务
 
 ## 功能实现状态
 
@@ -59,17 +59,16 @@
 .
 ├── cmd/server/           # 独立服务端入口
 ├── docs/                 # 技术文档
-├── pkg/                  # 导出的可复用核心包
-│   ├── apiwire/          # 5 段式 MessagePack 编码、请求解析、LZ4
-│   ├── auth/             # 会话鉴权中间件与 Principal 辅助
-│   ├── config/           # 核心 YAML 配置（服务、数据库、MasterData、剧情索引）
-│   ├── core/             # Zap 日志、JST 游戏时钟与线协议时间工具
-│   ├── db/               # PostgreSQL GORM 连接、事务/ID 分配器与 79 个内嵌 SQL 迁移
-│   ├── masterdata/       # 基于 MasterGory 的无锁 MasterDatabase 存储
-│   ├── model/            # 共享 GORM 持久化模型
-│   ├── protocol/         # 协议 MessagePack 模型、枚举、Union、MasterDatabase、Hub 常量
-│   └── server/           # 可组合 App 运行时（HTTP + MagicGonion + 垂直领域路由装配）
-└── internal/             # 按领域垂直分包的业务实现
+└── internal/             # 核心基础设施与按领域垂直分包的业务实现
+    ├── apiwire/          # 5 段式 MessagePack 编码、请求解析、LZ4
+    ├── auth/             # 会话鉴权中间件与 Principal 辅助
+    ├── config/           # 核心 YAML 配置（服务、数据库、MasterData、剧情索引）
+    ├── core/             # Zap 日志、JST 游戏时钟与线协议时间工具
+    ├── db/               # PostgreSQL GORM 连接、事务/ID 分配器与 79 个内嵌 SQL 迁移
+    ├── masterdata/       # 基于 MasterGory 的无锁 MasterDatabase 存储
+    ├── model/            # 共享 GORM 持久化模型
+    ├── protocol/         # 协议 MessagePack 模型、枚举、Union、MasterDatabase、Hub 常量
+    ├── server/           # 可组合 App 运行时（HTTP + MagicGonion + 垂直领域路由装配）
     ├── deps/             # 共享运行时依赖
     ├── xerr/             # 统一领域 Result[T] 与 StatusError
     ├── httpwire/         # 统一 Gin 线协议与参数解析工具

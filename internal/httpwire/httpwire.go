@@ -9,9 +9,9 @@ import (
 	"reflect"
 	"strconv"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/apiwire"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/apiwire"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/auth"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/gin-gonic/gin"
 	"github.com/vmihailenco/msgpack/v5"
 )

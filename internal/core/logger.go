@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/config"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/config"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )

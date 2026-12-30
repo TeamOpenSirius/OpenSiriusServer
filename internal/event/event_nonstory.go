@@ -7,8 +7,8 @@ import (
 	"math/rand"
 	"sort"
 
-	dbpkg "github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	dbpkg "github.com/TeamOpenSirius/OpenSiriusServer/internal/db"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

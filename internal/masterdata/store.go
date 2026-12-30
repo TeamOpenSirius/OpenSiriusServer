@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	mastergory "github.com/TeamOpenSirius/MasterGory"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 )
 
 // Store manages the active typed MasterDatabase snapshot with lock-free hot reload.

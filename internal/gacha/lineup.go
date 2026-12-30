@@ -5,7 +5,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 )
 
 /////////////////// Available Gachas ///////////////////

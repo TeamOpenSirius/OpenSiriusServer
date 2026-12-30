@@ -2,7 +2,7 @@ package shop
 
 import (
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/gacha"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 )
 
 const (

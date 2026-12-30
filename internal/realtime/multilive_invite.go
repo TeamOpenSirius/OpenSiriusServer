@@ -6,7 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"google.golang.org/grpc/codes"
 	"strings"
 	"time"

@@ -30,35 +30,31 @@ cmd/server/main.go
 
 `App.Run` always starts the HTTP listener. It starts the MagicGonion gRPC listener only when `server.grpc_addr` is non-empty **and** at least one hub has been registered. Both listeners run in goroutines alongside any registered background workers. Cancellation of `ctx` or a fatal error from either server or a worker triggers shutdown: worker contexts are cancelled, HTTP receives up to 5 seconds to drain, and the realtime server is gracefully stopped.
 
-## `pkg/` vs `internal/` Boundary
+## Package Layout under `internal/`
 
-The repository follows standard Go visibility rules to separate a stable, embeddable core from domain implementation details.
+Because `OpenSiriusServer` is a standalone server binary rather than a third-party Go library, all runtime and domain packages live under `internal/` and are organized into two layers:
 
-### `pkg/` — Exported, Reusable Core
-
-External callers and downstream distributions can import these packages to build their own binary on top of the server:
+### Core Runtime & Shared Infrastructure
 
 | Package | Responsibility |
 | --- | --- |
-| `pkg/apiwire` | 5-segment MessagePack response envelope (`faults`, `payload`, `updates`, `deletes`, `effects`), request decoding, and LZ4 compression |
-| `pkg/auth` | Session authentication middleware, token lookup, and `Principal` extraction from Gin contexts |
-| `pkg/config` | YAML configuration model, `Default()`, and `LoadFile()` overlay loading |
-| `pkg/core` | Zap logger construction, UTC/JST `Clock` abstraction, game-day boundary (`05:00 JST`), and MasterMemory wire-time helpers |
-| `pkg/db` | PostgreSQL GORM/pgx pool opening, transaction helpers, and embedded SQL migrations in `migrations/` |
-| `pkg/masterdata` | `Store` wrapping `MasterGory` for lock-free, atomic `MasterDatabase` snapshots |
-| `pkg/model` | Shared GORM persistence structs for users, auth, inventory, live, realtime, and social data |
-| `pkg/protocol` | Generated/curated protocol MessagePack models, enums, polymorphic unions, MasterMemory tables, and Hub method constants |
-| `pkg/server` | Composable `App` lifecycle (`NewApp`, `Run`), middleware/route/hub/worker extension points, and vertical route wiring |
+| `internal/apiwire` | 5-segment MessagePack response envelope (`faults`, `payload`, `updates`, `deletes`, `effects`), request decoding, and LZ4 compression |
+| `internal/auth` | Session authentication middleware, token lookup, and `Principal` extraction from Gin contexts |
+| `internal/config` | YAML configuration model, `Default()`, and `LoadFile()` overlay loading |
+| `internal/core` | Zap logger construction, UTC/JST `Clock` abstraction, game-day boundary (`05:00 JST`), and MasterMemory wire-time helpers |
+| `internal/db` | PostgreSQL GORM/pgx pool opening, transaction helpers, and embedded SQL migrations in `migrations/` |
+| `internal/masterdata` | `Store` wrapping `MasterGory` for lock-free, atomic `MasterDatabase` snapshots |
+| `internal/model` | Shared GORM persistence structs for users, auth, inventory, live, realtime, and social data |
+| `internal/protocol` | Generated/curated protocol MessagePack models, enums, polymorphic unions, MasterMemory tables, and Hub method constants |
+| `internal/server` | Composable `App` lifecycle (`NewApp`, `Run`), middleware/route/hub/worker extension points, and vertical route wiring |
 
-### `internal/` — Domain Slices and Shared Internals
+### Domain Slices and Shared Internals
 
-Packages under `internal/` cannot be imported outside the module. They contain the business logic, GORM queries, hub implementations, and cross-cutting HTTP/domain helpers:
+Business logic, GORM queries, hub implementations, and cross-cutting HTTP/domain helpers live alongside the core packages:
 
 - **13 vertical domain packages**: `account`, `userdata`, `character`, `poster`, `party`, `live`, `gameplay`, `gacha`, `shop`, `event`, `circle`, `friend`, and `photo`.
 - **`realtime`**: MagicGonion StreamingHub implementations registered into `App` via hub builders.
-- **`model` support & workers**: domain-adjacent background jobs (`worker`) and shared helpers.
-
-Keeping domain packages in `internal/` lets maintainers refactor service constructors and hook signatures without breaking downstream `pkg/server.App` consumers.
+- **`worker`, `deps`, `httpwire`, `xerr`**: background jobs and shared domain/HTTP plumbing.
 
 ## The 13 Vertical-Slice Domains
 
@@ -84,7 +80,7 @@ Vertical slicing keeps domain tables, handlers, and business rules co-located in
 
 ## Acyclic Wiring and Callback Hooks
 
-Domain packages never import one another to construct concrete services. Cross-domain calls are expressed as **function-typed hooks** (`Hooks` structs) or plain function values. All composition happens in one place: `registerCoreRoutes` in `pkg/server/routes.go`.
+Domain packages never import one another to construct concrete services. Cross-domain calls are expressed as **function-typed hooks** (`Hooks` structs) or plain function values. All composition happens in one place: `registerCoreRoutes` in `internal/server/routes.go`.
 
 This produces a directed acyclic dependency graph at compile time while allowing runtime collaboration:
 
@@ -114,7 +110,7 @@ Every domain handler/service receives a pointer to `deps.Deps`, constructed once
 - `WithSerializableTx(ctx, fn)` runs at PostgreSQL `SERIALIZABLE` isolation and retries up to 3 times when PostgreSQL returns SQLSTATE `40001` (serialization failure). Write paths with contended invariants (inventory, currency, ceilings) should use it or design idempotent conditional updates.
 - `MasterDB()` returns the active `*protocol.MasterDatabase` snapshot or an explicit error when MasterData has not been loaded, avoiding nil-pointer panics in handlers.
 
-For downstream embedding, `pkg/server.App` separately exposes a public `server.Deps` (without `Clock` and transaction helpers) to `RouteMounter` callbacks and `Worker` functions.
+`internal/server.App` separately exposes a `server.Deps` (without `Clock` and transaction helpers) to `RouteMounter` callbacks and `Worker` functions.
 
 ### `internal/xerr`: Results and Domain Errors
 
@@ -135,7 +131,7 @@ For downstream embedding, `pkg/server.App` separately exposes a public `server.D
 
 ## MasterData and Atomic Hot Reload
 
-`pkg/masterdata.Store` embeds `mastergory.Store[protocol.MasterDatabase]`:
+`internal/masterdata.Store` embeds `mastergory.Store[protocol.MasterDatabase]`:
 
 1. `LoadFile` (or `LoadBytes`) opens a `mastermemory.db` MasterMemory binary via MasterGory.
 2. `protocol.LoadMasterDatabase` decodes all typed tables into an immutable, in-memory `MasterDatabase` graph.
@@ -143,7 +139,7 @@ For downstream embedding, `pkg/server.App` separately exposes a public `server.D
 
 In-flight requests holding a previously returned snapshot continue reading a consistent generation without locks, while subsequent calls to `Store.Current()` or `Deps.MasterDB()` observe the new tables immediately. Startup fails fast if a configured `masterdata.file_path` cannot be decoded. Operators or admin extensions can hot-swap updated data at runtime by calling `app.Deps().MasterData.LoadFile(newPath)` (or `LoadBytes`) from a mounted maintenance route or background worker; remember to keep `masterdata.version` and `masterdata.uri` aligned with what clients fetch.
 
-## Extending `pkg/server.App`
+## Extending `internal/server.App`
 
 `App` is designed for embedding without forking core routes. Chain these fluent methods before calling `Run`:
 

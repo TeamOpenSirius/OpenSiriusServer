@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/model"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )

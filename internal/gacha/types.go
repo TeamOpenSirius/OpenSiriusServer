@@ -1,6 +1,6 @@
 package gacha
 
-import "github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+import "github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 
 const (
 	gachaPickupGuaranteeRollCount = int64(200)

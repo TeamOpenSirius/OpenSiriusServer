@@ -9,8 +9,8 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/model"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/vmihailenco/msgpack/v5"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"

@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/config"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/server"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/config"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/server"
 )
 
 func main() {

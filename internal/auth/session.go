@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/apiwire"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/apiwire"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/model"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )

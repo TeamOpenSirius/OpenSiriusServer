@@ -8,5 +8,5 @@
 
 ## Repository Boundaries
 
-- `OpenSiriusServer` contains only the open-source core game server (`cmd/server`, `pkg/...`, `internal/...`). Licensed under **GPLv3**.
+- `OpenSiriusServer` contains only the open-source core game server (`cmd/server`, `internal/...`). Licensed under **GPLv3**.
 - Never commit code generators (`protogen`), differential-testing tools (`diffcheck`), or proprietary internal APIs (`internalapi`, `importuser`, `datafix`) here; those live in the private `SiriusServerNext` workspace.

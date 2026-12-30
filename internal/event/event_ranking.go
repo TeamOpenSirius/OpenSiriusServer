@@ -5,7 +5,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 )
 
 /////////////////// Event Master Validation ///////////////////

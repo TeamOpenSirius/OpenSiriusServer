@@ -21,12 +21,12 @@ An unofficial open-source Go server implementation for *World Dai Star: Yume no 
 ## Features
 
 - **HTTP API**: Go 1.25+ with [Gin](https://github.com/gin-gonic/gin), organized into 13 acyclic vertical-slice domain packages covering 397 HTTP route bindings
-- **Persistence**: PostgreSQL via [GORM](https://gorm.io) + `pgx/v5`, with 79 embedded SQL migrations (`pkg/db/migrations/`) and serializable transaction retry helpers
-- **Wire Protocol**: `application/vnd.msgpack` 5-segment response stream (`faults`, `payload`, `updates`, `deletes`, `effects`) with `Lz4Block` / `Lz4BlockArray` compression (`pkg/apiwire`)
+- **Persistence**: PostgreSQL via [GORM](https://gorm.io) + `pgx/v5`, with 79 embedded SQL migrations (`internal/db/migrations/`) and serializable transaction retry helpers
+- **Wire Protocol**: `application/vnd.msgpack` 5-segment response stream (`faults`, `payload`, `updates`, `deletes`, `effects`) with `Lz4Block` / `Lz4BlockArray` compression (`internal/apiwire`)
 - **Typed Protocol & MasterData**: Strongly typed enums, models, `[Union]` polymorphism (`IDataObject`, `INotificationObject`), and lock-free atomic `MasterDatabase` hot reload via [`github.com/TeamOpenSirius/MasterGory`](https://github.com/TeamOpenSirius/MasterGory)
 - **Realtime StreamingHub**: Built-in gRPC + MessagePack StreamingHub server powered by [`github.com/TeamOpenSirius/MagicGonion`](https://github.com/TeamOpenSirius/MagicGonion) (`ICommonHub`, `ICircleHub`, `IMultiLiveHub`)
-- **Structured Logging & Game Clock**: [Zap](https://github.com/uber-go/zap) structured logging and JST game-day clock utilities (`pkg/core`)
-- **Composable Library API**: Exported `pkg/server.App` supports mounting custom middleware, routes, hub filters, and background workers cleanly
+- **Structured Logging & Game Clock**: [Zap](https://github.com/uber-go/zap) structured logging and JST game-day clock utilities (`internal/core`)
+- **Composable Runtime**: `internal/server.App` supports mounting custom middleware, routes, hub filters, and background workers cleanly
 
 ## Implementation Status
 
@@ -59,17 +59,16 @@ Status legend:
 .
 ├── cmd/server/           # Standalone server entry point
 ├── docs/                 # Technical documentation
-├── pkg/                  # Exported reusable core packages
-│   ├── apiwire/          # 5-segment MessagePack wire format, request decoding, LZ4
-│   ├── auth/             # Session authentication middleware & principal helpers
-│   ├── config/           # Core YAML configuration (server, DB, MasterData, episodes)
-│   ├── core/             # Zap logger, JST game clock & wire-time helpers
-│   ├── db/               # PostgreSQL GORM connection, tx/ID helpers & 79 embedded SQL migrations
-│   ├── masterdata/       # Lock-free MasterDatabase store backed by MasterGory
-│   ├── model/            # Shared GORM persistence models
-│   ├── protocol/         # Protocol MessagePack models, enums, unions, MasterDatabase, Hub constants
-│   └── server/           # Composable App runtime (HTTP + MagicGonion + vertical route wiring)
-└── internal/             # Vertical-slice domain packages
+└── internal/             # Core infrastructure and vertical-slice domain packages
+    ├── apiwire/          # 5-segment MessagePack wire format, request decoding, LZ4
+    ├── auth/             # Session authentication middleware & principal helpers
+    ├── config/           # Core YAML configuration (server, DB, MasterData, episodes)
+    ├── core/             # Zap logger, JST game clock & wire-time helpers
+    ├── db/               # PostgreSQL GORM connection, tx/ID helpers & 79 embedded SQL migrations
+    ├── masterdata/       # Lock-free MasterDatabase store backed by MasterGory
+    ├── model/            # Shared GORM persistence models
+    ├── protocol/         # Protocol MessagePack models, enums, unions, MasterDatabase, Hub constants
+    ├── server/           # Composable App runtime (HTTP + MagicGonion + vertical route wiring)
     ├── deps/             # Shared runtime dependencies
     ├── xerr/             # Unified domain Result[T] & StatusError
     ├── httpwire/         # Shared Gin response & parameter helpers

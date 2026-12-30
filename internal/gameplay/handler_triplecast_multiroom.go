@@ -5,8 +5,8 @@ import (
 	"strconv"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/httpwire"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/auth"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/auth"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/gin-gonic/gin"
 )
 

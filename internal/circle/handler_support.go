@@ -4,8 +4,8 @@ import (
 	"net/http"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/httpwire"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/apiwire"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/apiwire"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"github.com/gin-gonic/gin"
 )
 

@@ -6,8 +6,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/core"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/core"
+	"github.com/TeamOpenSirius/OpenSiriusServer/internal/protocol"
 	"gorm.io/gorm"
 )
 
