@@ -155,18 +155,32 @@ func (s *Service) Authenticate(ctx context.Context, payload protocol.Authenticat
 		info.ClientVersion = strings.TrimSpace(payload.ApplicationVersion)
 	}
 
-	var accountID int64
+	var (
+		accountID    int64
+		metadataJSON *string
+	)
 	gt := s.Config.Auth.GameTicket
 	prefix := strings.TrimSpace(gt.Prefix)
 	if prefix == "" {
 		prefix = "snet:gt:"
 	}
 	if gt.Enabled && strings.HasPrefix(token, prefix) {
-		id, ok := s.verifyGameTicket(strings.TrimPrefix(token, prefix))
+		ticket, ok := s.verifyGameTicket(strings.TrimPrefix(token, prefix))
 		if !ok {
 			return "", protocol.BanLevels_Normal, nil
 		}
-		accountID = id
+		accountID = ticket.AccountID
+		metaBytes, err := json.Marshal(map[string]any{
+			"NetIdentity": map[string]any{
+				"NetId":          ticket.NetUserID,
+				"OwnershipEpoch": ticket.OwnershipEpoch,
+				"Admin":          ticket.IsAdmin,
+			},
+		})
+		if err == nil {
+			ms := string(metaBytes)
+			metadataJSON = &ms
+		}
 	} else {
 		var cred model.AuthCredential
 		err := s.DB.WithContext(ctx).
@@ -201,7 +215,7 @@ func (s *Service) Authenticate(ctx context.Context, payload protocol.Authenticat
 	now := s.Now()
 	if err := dbpkg.WithTx(ctx, s.DB, func(tx *gorm.DB) error {
 		var sErr error
-		accessToken, sErr = s.createSessionTx(tx, acc.ID, info, now)
+		accessToken, sErr = s.createSessionTx(tx, acc.ID, info, now, metadataJSON)
 		return sErr
 	}); err != nil {
 		return "", protocol.BanLevels_Normal, err
@@ -209,53 +223,63 @@ func (s *Service) Authenticate(ctx context.Context, payload protocol.Authenticat
 	return accessToken, protocol.BanLevels_Normal, nil
 }
 
-// verifyGameTicket validates an HS256 JWT login ticket and returns its game_account_id.
-func (s *Service) verifyGameTicket(rawJWT string) (int64, bool) {
+type gameTicketIdentity struct {
+	AccountID      int64
+	NetUserID      int64
+	OwnershipEpoch int64
+	IsAdmin        bool
+}
+
+// verifyGameTicket validates an HS256 JWT login ticket and returns its account and ownership identity.
+func (s *Service) verifyGameTicket(rawJWT string) (gameTicketIdentity, bool) {
 	gt := s.Config.Auth.GameTicket
 	key := strings.TrimSpace(gt.SigningKey)
 	if key == "" {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	parts := strings.Split(rawJWT, ".")
 	if len(parts) != 3 {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 
 	hdrBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	var hdr struct {
 		Alg string `json:"alg"`
 	}
 	if err := json.Unmarshal(hdrBytes, &hdr); err != nil || hdr.Alg != "HS256" {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 
 	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	mac := hmac.New(sha256.New, []byte(key))
 	mac.Write([]byte(parts[0] + "." + parts[1]))
 	if subtle.ConstantTimeCompare(sigBytes, mac.Sum(nil)) != 1 {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 
 	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	var claims struct {
-		Iss           string `json:"iss"`
-		Aud           string `json:"aud"`
-		Exp           int64  `json:"exp"`
-		Nbf           int64  `json:"nbf"`
-		GameAccountID string `json:"game_account_id"`
-		TicketType    string `json:"ticket_type"`
+		Iss            string `json:"iss"`
+		Aud            string `json:"aud"`
+		Sub            string `json:"sub"`
+		Exp            int64  `json:"exp"`
+		Nbf            int64  `json:"nbf"`
+		GameAccountID  string `json:"game_account_id"`
+		OwnershipEpoch string `json:"ownership_epoch"`
+		TicketType     string `json:"ticket_type"`
+		NetAdmin       string `json:"net_admin"`
 	}
 	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 
 	expectedIss := strings.TrimSpace(gt.Issuer)
@@ -267,24 +291,31 @@ func (s *Service) verifyGameTicket(rawJWT string) (int64, bool) {
 		expectedAud = "Sirius.WDS"
 	}
 	if claims.Iss != expectedIss || claims.Aud != expectedAud {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	if claims.TicketType != "" && claims.TicketType != "wds" {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	nowUnix := s.Now().Unix()
 	const leeway = int64(30)
 	if claims.Exp > 0 && nowUnix > claims.Exp+leeway {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	if claims.Nbf > 0 && nowUnix+leeway < claims.Nbf {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
 	id, err := strconv.ParseInt(strings.TrimSpace(claims.GameAccountID), 10, 64)
 	if err != nil || id <= 0 {
-		return 0, false
+		return gameTicketIdentity{}, false
 	}
-	return id, true
+	netID, _ := strconv.ParseInt(strings.TrimSpace(claims.Sub), 10, 64)
+	epoch, _ := strconv.ParseInt(strings.TrimSpace(claims.OwnershipEpoch), 10, 64)
+	return gameTicketIdentity{
+		AccountID:      id,
+		NetUserID:      netID,
+		OwnershipEpoch: epoch,
+		IsAdmin:        strings.EqualFold(strings.TrimSpace(claims.NetAdmin), "true"),
+	}, true
 }
 
 // Login validates the bearer/session token, updates login timestamps, and returns LoginResult.
@@ -602,7 +633,7 @@ func FailedTakeOverAccount() *protocol.TakeOverAccountResult {
 /////////////////// Session Persistence ///////////////////
 
 // createSessionTx revokes prior sessions and creates a new active session inside tx.
-func (s *Service) createSessionTx(tx *gorm.DB, accountID int64, info apiwire.ClientInfo, now time.Time) (string, error) {
+func (s *Service) createSessionTx(tx *gorm.DB, accountID int64, info apiwire.ClientInfo, now time.Time, metadataJSON ...*string) (string, error) {
 	nowMs := now.UnixMilli()
 	accessToken := newPrefixedToken("sess", 32)
 	sessID := newHexToken(16)
@@ -610,6 +641,10 @@ func (s *Service) createSessionTx(tx *gorm.DB, accountID int64, info apiwire.Cli
 	if info.ClientVersion != "" {
 		cv := info.ClientVersion
 		clientVersion = &cv
+	}
+	var meta *string
+	if len(metadataJSON) > 0 {
+		meta = metadataJSON[0]
 	}
 	// V0051 enforces a single active (revoked_at IS NULL) session per account.
 	if err := tx.Model(&model.AuthSession{}).
@@ -624,6 +659,7 @@ func (s *Service) createSessionTx(tx *gorm.DB, accountID int64, info apiwire.Cli
 		IssuedAt:        nowMs,
 		ExpiresAt:       now.Add(sessionTTL).UnixMilli(),
 		ClientVersion:   clientVersion,
+		MetadataJSON:    meta,
 	}
 	if err := tx.Create(&sess).Error; err != nil {
 		return "", fmt.Errorf("create auth_session: %w", err)

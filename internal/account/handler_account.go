@@ -74,6 +74,7 @@ func (h *Handler) registerAccount(c *gin.Context) {
 	}
 	token, err := h.svc.Register(c.Request.Context(), payload, apiwire.ExtractClientInfo(c))
 	if err != nil {
+		_ = c.Error(err)
 		c.Status(http.StatusInternalServerError)
 		return
 	}
@@ -96,6 +97,7 @@ func (h *Handler) authenticateAccount(c *gin.Context) {
 			c.Status(http.StatusUnauthorized)
 			return
 		}
+		_ = c.Error(err)
 		c.Status(http.StatusInternalServerError)
 		return
 	}
@@ -120,6 +122,7 @@ func (h *Handler) login(c *gin.Context) {
 	}
 	res, err := h.svc.Login(c.Request.Context(), apiwire.ExtractToken(c))
 	if err != nil {
+		_ = c.Error(err)
 		c.Status(http.StatusInternalServerError)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	magicgonion "github.com/TeamOpenSirius/MagicGonion"
@@ -139,6 +140,9 @@ func (a *App) BuildRouter() *gin.Engine {
 		}
 		status := c.Writer.Status()
 		msg := fmt.Sprintf("%s %s %d (%s)", c.Request.Method, path, status, time.Since(start).Round(time.Microsecond))
+		if len(c.Errors) > 0 {
+			msg += " | " + strings.TrimSpace(c.Errors.String())
+		}
 		switch {
 		case status >= 500:
 			a.deps.Logger.Error(msg)

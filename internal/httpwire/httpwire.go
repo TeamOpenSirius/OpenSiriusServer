@@ -66,6 +66,9 @@ func WriteOKCompressedWithStatus(c *gin.Context, statusCode int, payload any, up
 
 // WriteFault writes a 5-segment MessagePack fault response.
 func WriteFault(c *gin.Context, statusCode int, faultCode int32, message string) {
+	if statusCode >= 500 {
+		_ = c.Error(fmt.Errorf("fault %d: %s", faultCode, message))
+	}
 	_ = apiwire.Result{
 		StatusCode: statusCode,
 		Faults:     []any{[]any{faultCode, message}},
