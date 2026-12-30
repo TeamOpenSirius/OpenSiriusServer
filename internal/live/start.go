@@ -283,9 +283,8 @@ func (s *Service) startLiveSession(ctx context.Context, userID int64, liveMaster
 }
 
 func (s *Service) buildLiveUnit(accountID, partyID int64, live *protocol.LiveMaster, music *protocol.MusicMaster, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
-	_ = music
 	rows := s.loadPartyCharacters(s.Deps.DB, accountID, partyID, isLesson)
-	return s.buildActorUnitFromRows(rows, live, activeLiveID, isLesson)
+	return s.buildActorUnitFromRows(rows, live, music, activeLiveID, isLesson)
 }
 
 func (s *Service) loadPartyCharacters(db *gorm.DB, accountID, partyID int64, isLesson bool) []characterInstanceRow {
@@ -378,7 +377,7 @@ func (s *Service) startTripleCastSession(ctx context.Context, userID, liveMaster
 			if len(rows) != 5 {
 				return ErrLiveConflict
 			}
-			base := s.buildActorUnitFromRows(rows, live, activeLiveID, false)
+			base := s.buildActorUnitFromRows(rows, live, music, activeLiveID, false)
 			for _, ch := range rows {
 				if seenChars[ch.ID] {
 					return ErrLiveConflict
@@ -413,7 +412,7 @@ func (s *Service) loadTripleCastPartyCharacters(db *gorm.DB, accountID, partyID 
 	return rows
 }
 
-func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *protocol.LiveMaster, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
+func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *protocol.LiveMaster, music *protocol.MusicMaster, activeLiveID int64, isLesson bool) *protocol.LiveUnit {
 	unit := EmptyLiveUnit(activeLiveID)
 	unit.BaseScorePercentage = 100
 	unit.MaxPrincipal = 1000
@@ -426,6 +425,7 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 	}
 	md := s.masterDB()
 	var totalStatus int32
+	var starActCond *protocol.StarActConditionMaster
 	for i, ch := range rows {
 		pos := int32(i + 1)
 		baseID := int64(0)
@@ -523,6 +523,8 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 					unit.StarAct.BranchCondition = protocol.BranchConditionTypes(sam.BranchCondition1)
 					if md.StarActConditionMaster != nil {
 						if sac, ok := md.StarActConditionMaster.Find(sam.StarActConditionMasterId); ok {
+							sacCopy := sac
+							starActCond = &sacCopy
 							totalLights := sac.FreeLight + sac.SupportLight + sac.ControlLight + sac.AmplificationLight + sac.SpecialLight
 							if totalLights > 0 {
 								unit.StarActSenseLightCount = totalLights
@@ -534,7 +536,121 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 		}
 	}
 	unit.TotalStatus = totalStatus
+	populateLiveUnitTimeEvents(unit, music, starActCond)
 	return unit
+}
+
+// populateLiveUnitTimeEvents builds the Sense and StarAct timing map for the song duration.
+func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMaster, cond *protocol.StarActConditionMaster) {
+	if unit == nil || len(unit.PossibleSenses) == 0 {
+		return
+	}
+	duration := int32(120)
+	if music != nil && music.MusicTimeSecond > 0 {
+		duration = music.MusicTimeSecond
+	}
+	if duration < 20 {
+		duration = 120
+	}
+	nextReady := make([]int32, len(unit.PossibleSenses))
+	pool := make([]protocol.SenseLightTypes, 0, 12)
+	cursor := 0
+	for t := int32(10); t <= duration-5; t += 10 {
+		picked := -1
+		for step := 0; step < len(unit.PossibleSenses); step++ {
+			idx := (cursor + step) % len(unit.PossibleSenses)
+			if nextReady[idx] <= t {
+				picked = idx
+				break
+			}
+		}
+		if picked < 0 {
+			continue
+		}
+		se := unit.PossibleSenses[picked]
+		ct := se.CoolTime
+		if ct < 15 {
+			ct = 15
+		}
+		nextReady[picked] = t + ct
+		cursor = (picked + 1) % len(unit.PossibleSenses)
+		pool = append(pool, se.AcquirableLights...)
+
+		totalCopy := append([]protocol.SenseLightTypes(nil), pool...)
+		grantCopy := append([]protocol.SenseLightTypes(nil), se.AcquirableLights...)
+		unit.TimeEvents[t] = &protocol.TimingEvent{
+			TotalSenseLights: totalCopy,
+			GrantSenseLights: grantCopy,
+			AcquirableLights: grantCopy,
+			SenseIds:         []int64{se.Id},
+			SenseVoiceIds:    []int64{se.ActorId},
+			SenseMasterId:    se.SenseMasterId,
+		}
+
+		if starActConditionMet(pool, cond, unit.StarActSenseLightCount) && unit.StarAct != nil && unit.StarAct.ActorId > 0 {
+			saTime := t + 5
+			if saTime <= duration-3 {
+				unit.TimeEvents[saTime] = &protocol.TimingEvent{
+					TotalSenseLights: []protocol.SenseLightTypes{},
+					GrantSenseLights: []protocol.SenseLightTypes{},
+					AcquirableLights: []protocol.SenseLightTypes{},
+					IsStarAct:        true,
+					LostLights:       true,
+					SenseIds:         []int64{},
+					SenseVoiceIds:    []int64{unit.StarAct.ActorId},
+					SenseMasterId:    0,
+				}
+				pool = pool[:0]
+			}
+		}
+	}
+}
+
+func starActConditionMet(pool []protocol.SenseLightTypes, cond *protocol.StarActConditionMaster, minTotal int32) bool {
+	if minTotal <= 0 {
+		minTotal = 5
+	}
+	if int32(len(pool)) < minTotal {
+		return false
+	}
+	if cond == nil {
+		return true
+	}
+	var sup, ctrl, amp, spec, free int32
+	for _, l := range pool {
+		switch l {
+		case protocol.SenseLightTypes_Support:
+			sup++
+		case protocol.SenseLightTypes_Control:
+			ctrl++
+		case protocol.SenseLightTypes_Amplification:
+			amp++
+		case protocol.SenseLightTypes_Special:
+			spec++
+		default:
+			free++
+		}
+	}
+	// Wildcard/free lights can cover any specific deficit; remaining excess covers FreeLight.
+	deficit := int32(0)
+	if sup < cond.SupportLight {
+		deficit += cond.SupportLight - sup
+	}
+	if ctrl < cond.ControlLight {
+		deficit += cond.ControlLight - ctrl
+	}
+	if amp < cond.AmplificationLight {
+		deficit += cond.AmplificationLight - amp
+	}
+	if spec < cond.SpecialLight {
+		deficit += cond.SpecialLight - spec
+	}
+	if free < deficit {
+		// Allow StarAct once total lights reach minTotal even if party color composition is mixed,
+		// so players aren't locked out if poster/leader color conversion isn't modeled yet.
+		return int32(len(pool)) >= minTotal+2
+	}
+	return int32(len(pool)) >= cond.FreeLight+cond.SupportLight+cond.ControlLight+cond.AmplificationLight+cond.SpecialLight
 }
 
 func decodeJSONMap(raw []byte) map[string]any {

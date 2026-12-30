@@ -247,7 +247,7 @@ func (s *Service) finishAnotherNotationSession(ctx context.Context, userID, anot
 	if belongsToCourse {
 		sid := sess.ID
 		payload.SessionID = &sid
-		return s.finishLiveCore(ctx, userID, payload)
 	}
-	return s.finishLiveCore(ctx, userID, payload)
+	res, _, _, err := s.finishLiveCore(ctx, userID, payload)
+	return res, err
 }

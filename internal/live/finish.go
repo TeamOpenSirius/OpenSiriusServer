@@ -23,7 +23,45 @@ func (s *Service) FinishLive(ctx context.Context, userID int64, score int64, max
 	if userID <= 0 || score < 0 || maxCombo < 0 {
 		return nil, ErrLiveInvalidArgument
 	}
-	return s.finishLiveCore(ctx, userID, &finishLiveInput{Score: score, MaxCombo: maxCombo, IsCleared: isCleared})
+	res, _, _, err := s.finishLiveCore(ctx, userID, &finishLiveInput{Score: score, MaxCombo: maxCombo, IsCleared: isCleared})
+	return res, err
+}
+
+// FinishLiveWithPayload completes the caller's latest live session from a full FinishLivePayload,
+// returning the result together with all protocol DataObject updates and effects.
+func (s *Service) FinishLiveWithPayload(ctx context.Context, userID int64, payload protocol.FinishLivePayload) (*protocol.FinishLiveResult, []protocol.IDataObjectUnion, []any, error) {
+	if userID <= 0 || payload.Score < 0 || payload.MaxCombo < 0 {
+		return nil, nil, nil, ErrLiveInvalidArgument
+	}
+	var senseScore, starActScore, additionalScore int64
+	for _, b := range payload.SenseScoreBlocks {
+		if b != nil {
+			senseScore += b.Score
+		}
+	}
+	for _, b := range payload.StarActScoreBlocks {
+		if b != nil {
+			starActScore += b.Score
+		}
+	}
+	for _, b := range payload.MultiLiveAdditionalScoreBlocks {
+		if b != nil {
+			additionalScore += b.Score
+		}
+	}
+	rawReq, _ := msgpack.Marshal(payload)
+	return s.finishLiveCore(ctx, userID, &finishLiveInput{
+		Score:           payload.Score,
+		MaxCombo:        payload.MaxCombo,
+		IsCleared:       payload.IsCleared,
+		BaseScoreBlocks: payload.BaseScoreBlocks,
+		SenseScore:      senseScore,
+		StarActScore:    starActScore,
+		StarActCount:    int32(len(payload.StarActScoreBlocks)),
+		AdditionalScore: additionalScore,
+		HasBlocks:       len(payload.BaseScoreBlocks) > 0,
+		RawRequest:      rawReq,
+	})
 }
 
 // FinishAnotherNotationLive completes an another-notation live run.
@@ -65,6 +103,7 @@ type finishLiveInput struct {
 	StarActCount    int32
 	AdditionalScore int64
 	HasBlocks       bool
+	RawRequest      []byte
 	SessionID       *string
 	AnotherMasterID *int64
 }
@@ -196,12 +235,12 @@ func (r *finishLiveRun) addUpdate(key string, obj protocol.IDataObjectUnion) {
 	r.updates = append(r.updates, obj)
 }
 
-func (s *Service) finishLiveCore(ctx context.Context, userID int64, input *finishLiveInput) (*protocol.FinishLiveResult, error) {
+func (s *Service) finishLiveCore(ctx context.Context, userID int64, input *finishLiveInput) (*protocol.FinishLiveResult, []protocol.IDataObjectUnion, []any, error) {
 	if s.Deps == nil || s.Deps.DB == nil {
-		return nil, ErrLiveNotFound
+		return nil, nil, nil, ErrLiveNotFound
 	}
 	if input.Score < 0 || input.MaxCombo < 0 {
-		return nil, ErrLiveInvalidArgument
+		return nil, nil, nil, ErrLiveInvalidArgument
 	}
 	r := &finishLiveRun{ctx: ctx, userID: userID, now: s.nowMs(), md: s.masterDB(), input: input, result: &protocol.FinishLiveResult{}, updates: make([]protocol.IDataObjectUnion, 0, 16), updateKeys: map[string]bool{}}
 	err := s.withTx(ctx, func(tx *gorm.DB) error {
@@ -218,9 +257,9 @@ func (s *Service) finishLiveCore(ctx context.Context, userID int64, input *finis
 		return s.finishLivePersistResult(r)
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
-	return r.result, nil
+	return r.result, r.updates, []any{}, nil
 }
 
 func (s *Service) finishLivePhaseOne(r *finishLiveRun) error {
@@ -349,6 +388,9 @@ func (s *Service) finishLivePhaseOne(r *finishLiveRun) error {
 		LiveID  int64
 		Another *int64
 	}{input.Score, input.MaxCombo, input.IsCleared, sess.LiveMasterID, input.AnotherMasterID})
+	if len(input.RawRequest) > 0 {
+		requestBytes = input.RawRequest
+	}
 	reqHash = sha256.Sum256(requestBytes)
 	if sess.ID != "" {
 		if sess.State == liveSessionStateCompleted {
@@ -478,7 +520,7 @@ func (s *Service) finishLivePhaseOne(r *finishLiveRun) error {
 		bestLiveRate = math.Max(previousLiveRate, liveRate)
 	}
 	bestRateGrade = calculateRateGrade(bestAchievement)
-	isHighScore = false
+	isHighScore = recordsStageBest && effectiveScore > stage.BestScore
 	protocolObjectID := stage.ProtocolObjectID
 	if recordsStageBest && protocolObjectID <= 0 {
 		protocolObjectID = s.allocateProtocolID(tx)

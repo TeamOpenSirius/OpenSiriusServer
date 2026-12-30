@@ -425,15 +425,17 @@ func (h *handler) registerFinishAndRetireRoutes(r *gin.Engine) {
 		}
 		req, err := httpwire.BindMsgPackBody[protocol.FinishLivePayload](c)
 		if err != nil {
+			_ = c.Error(err)
 			c.Status(http.StatusBadRequest)
 			return
 		}
-		res, err := ls.FinishLive(c.Request.Context(), p.PublicUserID, req.Score, req.MaxCombo, req.IsCleared)
+		res, updates, effects, err := ls.FinishLiveWithPayload(c.Request.Context(), p.PublicUserID, req)
 		if err != nil {
+			_ = c.Error(err)
 			c.Status(http.StatusInternalServerError)
 			return
 		}
-		httpwire.WriteOKCompressed(c, res, []any{}, []any{}, []any{}, true, false)
+		httpwire.WriteOKCompressed(c, res, updates, []any{}, effects, true, false)
 	})
 
 	g.POST("/FinishAnotherNotationLive", func(c *gin.Context) {
