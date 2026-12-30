@@ -519,7 +519,7 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 					samID = *cm.AwakenStarActMasterId
 				}
 				if sam, ok := md.StarActMaster.Find(samID); ok {
-					unit.StarAct.ScoreFactor = sam.AcquirableScorePercent + sam.ScoreUpPerLevel*(senseLvl-1)
+					unit.StarAct.ScoreFactor = sam.AcquirableScorePercent + sam.ScoreUpPerLevel*liveMaxInt32(ch.BloomLevel, 0)
 					unit.StarAct.BranchCondition = protocol.BranchConditionTypes(sam.BranchCondition1)
 					if md.StarActConditionMaster != nil {
 						if sac, ok := md.StarActConditionMaster.Find(sam.StarActConditionMasterId); ok {
@@ -540,7 +540,10 @@ func (s *Service) buildActorUnitFromRows(rows []characterInstanceRow, live *prot
 	return unit
 }
 
-// populateLiveUnitTimeEvents builds the Sense and StarAct timing map for the song duration.
+var normalLiveDefaultSensePositions = [8]int32{1, 2, 3, 4, 5, 3, 2, 1}
+
+// populateLiveUnitTimeEvents builds the exact Sense and StarAct TimingEvent map
+// matching the 8-slot default Sense axis (positions 1,2,3,4,5,3,2,1 at musicTime/9 intervals).
 func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMaster, cond *protocol.StarActConditionMaster) {
 	if unit == nil || len(unit.PossibleSenses) == 0 {
 		return
@@ -549,108 +552,152 @@ func populateLiveUnitTimeEvents(unit *protocol.LiveUnit, music *protocol.MusicMa
 	if music != nil && music.MusicTimeSecond > 0 {
 		duration = music.MusicTimeSecond
 	}
-	if duration < 20 {
-		duration = 120
+	interval := duration / int32(len(normalLiveDefaultSensePositions)+1)
+	if interval <= 0 {
+		return
 	}
-	nextReady := make([]int32, len(unit.PossibleSenses))
-	pool := make([]protocol.SenseLightTypes, 0, 12)
-	cursor := 0
-	for t := int32(10); t <= duration-5; t += 10 {
-		picked := -1
-		for step := 0; step < len(unit.PossibleSenses); step++ {
-			idx := (cursor + step) % len(unit.PossibleSenses)
-			if nextReady[idx] <= t {
-				picked = idx
+
+	required := map[protocol.SenseLightTypes]int32{}
+	freeRequired := int32(0)
+	if cond != nil {
+		if cond.SupportLight > 0 {
+			required[protocol.SenseLightTypes_Support] = cond.SupportLight
+		}
+		if cond.ControlLight > 0 {
+			required[protocol.SenseLightTypes_Control] = cond.ControlLight
+		}
+		if cond.AmplificationLight > 0 {
+			required[protocol.SenseLightTypes_Amplification] = cond.AmplificationLight
+		}
+		if cond.SpecialLight > 0 {
+			required[protocol.SenseLightTypes_Special] = cond.SpecialLight
+		}
+		freeRequired = cond.FreeLight
+	}
+	requiredCount := freeRequired
+	for _, c := range required {
+		requiredCount += c
+	}
+	if requiredCount <= 0 {
+		requiredCount = unit.StarActSenseLightCount
+	}
+
+	fixedCounts := map[protocol.SenseLightTypes]int32{}
+	for k := range required {
+		fixedCounts[k] = 0
+	}
+	currentLights := make([]protocol.SenseLightTypes, 0, 12)
+	freeCount := int32(0)
+	clearLights := func() {
+		currentLights = currentLights[:0]
+		for k := range fixedCounts {
+			fixedCounts[k] = 0
+		}
+		freeCount = 0
+	}
+	grantLights := func(lights []protocol.SenseLightTypes) ([]protocol.SenseLightTypes, bool) {
+		granted := make([]protocol.SenseLightTypes, 0, len(lights))
+		if requiredCount <= 0 {
+			return granted, false
+		}
+		for _, light := range lights {
+			accepted := false
+			var added protocol.SenseLightTypes
+			if light == protocol.SenseLightTypes_Variable {
+				accepted = true
+				added = light
+			} else if req, ok := required[light]; ok && fixedCounts[light] < req {
+				fixedCounts[light]++
+				accepted = true
+				added = light
+			} else if freeCount < freeRequired {
+				freeCount++
+				accepted = true
+				added = light
+			}
+			if accepted {
+				currentLights = append(currentLights, added)
+				granted = append(granted, added)
+			}
+			if int32(len(currentLights)) >= requiredCount {
+				clearLights()
+				return granted, true
+			}
+		}
+		return granted, false
+	}
+
+	sensesByActor := map[int64][]*protocol.Sense{}
+	for _, se := range unit.PossibleSenses {
+		sensesByActor[se.OriginalActorId] = append(sensesByActor[se.OriginalActorId], se)
+	}
+	lastFired := map[[2]int64]int32{}
+
+	for idx, pos := range normalLiveDefaultSensePositions {
+		timingSec := interval * int32(idx+1)
+		actor := unit.Actors[pos]
+		if actor == nil {
+			continue
+		}
+		actorSenses := sensesByActor[actor.Id]
+		pickedIdx := -1
+		for j, se := range actorSenses {
+			prev, seen := lastFired[[2]int64{se.ActorId, int64(j)}]
+			if !seen || se.CoolTime <= timingSec-prev {
+				pickedIdx = j
 				break
 			}
 		}
-		if picked < 0 {
+		if pickedIdx < 0 {
+			clearLights()
+			var acq []protocol.SenseLightTypes
+			if len(actorSenses) > 0 {
+				acq = append([]protocol.SenseLightTypes(nil), actorSenses[0].AcquirableLights...)
+			} else {
+				acq = []protocol.SenseLightTypes{}
+			}
+			unit.TimeEvents[timingSec] = &protocol.TimingEvent{
+				TotalSenseLights: []protocol.SenseLightTypes{},
+				GrantSenseLights: []protocol.SenseLightTypes{},
+				IsStarAct:        false,
+				LostLights:       true,
+				AcquirableLights: acq,
+				SenseIds:         []int64{},
+				SenseVoiceIds:    []int64{},
+				SenseMasterId:    0,
+			}
 			continue
 		}
-		se := unit.PossibleSenses[picked]
-		ct := se.CoolTime
-		if ct < 15 {
-			ct = 15
-		}
-		nextReady[picked] = t + ct
-		cursor = (picked + 1) % len(unit.PossibleSenses)
-		pool = append(pool, se.AcquirableLights...)
 
-		totalCopy := append([]protocol.SenseLightTypes(nil), pool...)
-		grantCopy := append([]protocol.SenseLightTypes(nil), se.AcquirableLights...)
-		unit.TimeEvents[t] = &protocol.TimingEvent{
-			TotalSenseLights: totalCopy,
-			GrantSenseLights: grantCopy,
-			AcquirableLights: grantCopy,
-			SenseIds:         []int64{se.Id},
-			SenseVoiceIds:    []int64{se.ActorId},
-			SenseMasterId:    se.SenseMasterId,
-		}
-
-		if starActConditionMet(pool, cond, unit.StarActSenseLightCount) && unit.StarAct != nil && unit.StarAct.ActorId > 0 {
-			saTime := t + 5
-			if saTime <= duration-3 {
-				unit.TimeEvents[saTime] = &protocol.TimingEvent{
-					TotalSenseLights: []protocol.SenseLightTypes{},
-					GrantSenseLights: []protocol.SenseLightTypes{},
-					AcquirableLights: []protocol.SenseLightTypes{},
-					IsStarAct:        true,
-					LostLights:       true,
-					SenseIds:         []int64{},
-					SenseVoiceIds:    []int64{unit.StarAct.ActorId},
-					SenseMasterId:    0,
-				}
-				pool = pool[:0]
+		se := actorSenses[pickedIdx]
+		if se.SenseType == protocol.SenseTypes_None {
+			unit.TimeEvents[timingSec] = &protocol.TimingEvent{
+				TotalSenseLights: append([]protocol.SenseLightTypes(nil), currentLights...),
+				GrantSenseLights: []protocol.SenseLightTypes{},
+				IsStarAct:        false,
+				LostLights:       false,
+				AcquirableLights: []protocol.SenseLightTypes{},
+				SenseIds:         []int64{},
+				SenseVoiceIds:    []int64{},
+				SenseMasterId:    0,
 			}
+			continue
 		}
-	}
-}
 
-func starActConditionMet(pool []protocol.SenseLightTypes, cond *protocol.StarActConditionMaster, minTotal int32) bool {
-	if minTotal <= 0 {
-		minTotal = 5
-	}
-	if int32(len(pool)) < minTotal {
-		return false
-	}
-	if cond == nil {
-		return true
-	}
-	var sup, ctrl, amp, spec, free int32
-	for _, l := range pool {
-		switch l {
-		case protocol.SenseLightTypes_Support:
-			sup++
-		case protocol.SenseLightTypes_Control:
-			ctrl++
-		case protocol.SenseLightTypes_Amplification:
-			amp++
-		case protocol.SenseLightTypes_Special:
-			spec++
-		default:
-			free++
+		granted, isStarAct := grantLights(se.AcquirableLights)
+		lastFired[[2]int64{actor.Id, int64(pickedIdx)}] = timingSec
+		senseIDs := append([]int64{se.Id}, se.CombinationSenseId...)
+		unit.TimeEvents[timingSec] = &protocol.TimingEvent{
+			TotalSenseLights: append([]protocol.SenseLightTypes(nil), currentLights...),
+			GrantSenseLights: granted,
+			IsStarAct:        isStarAct,
+			LostLights:       false,
+			AcquirableLights: append([]protocol.SenseLightTypes(nil), se.AcquirableLights...),
+			SenseIds:         senseIDs,
+			SenseVoiceIds:    []int64{},
+			SenseMasterId:    0,
 		}
 	}
-	// Wildcard/free lights can cover any specific deficit; remaining excess covers FreeLight.
-	deficit := int32(0)
-	if sup < cond.SupportLight {
-		deficit += cond.SupportLight - sup
-	}
-	if ctrl < cond.ControlLight {
-		deficit += cond.ControlLight - ctrl
-	}
-	if amp < cond.AmplificationLight {
-		deficit += cond.AmplificationLight - amp
-	}
-	if spec < cond.SpecialLight {
-		deficit += cond.SpecialLight - spec
-	}
-	if free < deficit {
-		// Allow StarAct once total lights reach minTotal even if party color composition is mixed,
-		// so players aren't locked out if poster/leader color conversion isn't modeled yet.
-		return int32(len(pool)) >= minTotal+2
-	}
-	return int32(len(pool)) >= cond.FreeLight+cond.SupportLight+cond.ControlLight+cond.AmplificationLight+cond.SpecialLight
 }
 
 func decodeJSONMap(raw []byte) map[string]any {
