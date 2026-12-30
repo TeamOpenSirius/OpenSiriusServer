@@ -1,23 +1,31 @@
 package live
 
 import (
+	"fmt"
+	"sort"
+	"strconv"
 	"time"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-/////////////////// League and TripleCast Live Settlement ///////////////////
+/////////////////// League, TripleCast, and Audition Live Settlement ///////////////////
 
-// settleCompetitionLive settles League or TripleCast live sessions, updating group rankings
-// and populating FinishLiveResult.LeagueResult plus protocol DataObject updates.
+// settleCompetitionLive settles League, TripleCast, or Audition live sessions, updating
+// rankings/clear states and populating FinishLiveResult plus protocol DataObject updates.
 func (s *Service) settleCompetitionLive(r *finishLiveRun) error {
 	switch r.sess.Mode {
 	case csLiveModeLeague:
 		return s.settleLeagueLive(r)
 	case csLiveModeTripleCast:
 		return s.settleTripleCastLive(r)
+	case csLiveModeAudition:
+		return s.settleAuditionLive(r)
 	default:
+		if r.isAudition {
+			return s.settleAuditionLive(r)
+		}
 		return nil
 	}
 }
@@ -305,4 +313,200 @@ func computeCompetitionBorders(md *protocol.MasterDatabase, classGroupID int64, 
 		break
 	}
 	return upBorder, keepBorder
+}
+
+/////////////////// Audition (Tower) Live Settlement ///////////////////
+
+func (s *Service) settleAuditionLive(r *finishLiveRun) error {
+	var startPayload protocol.StartLivePayload
+	if len(r.sess.StartPayload) > 0 {
+		_ = msgpack.Unmarshal(r.sess.StartPayload, &startPayload)
+	}
+	auditionMasterID := int64(0)
+	if startPayload.AuditionMasterId != nil && *startPayload.AuditionMasterId > 0 {
+		auditionMasterID = *startPayload.AuditionMasterId
+	} else if r.startMeta.AuditionID != nil && *r.startMeta.AuditionID > 0 {
+		auditionMasterID = *r.startMeta.AuditionID
+	}
+	if auditionMasterID <= 0 || r.md == nil || r.md.AuditionPhaseMaster == nil {
+		return nil
+	}
+
+	var phases []protocol.AuditionPhaseMaster
+	for _, p := range r.md.AuditionPhaseMaster.All() {
+		if p.AuditionasterId == auditionMasterID && p.Phase > 0 {
+			phases = append(phases, p)
+		}
+	}
+	if len(phases) == 0 {
+		return nil
+	}
+	sort.Slice(phases, func(i, j int) bool {
+		if phases[i].Phase != phases[j].Phase {
+			return phases[i].Phase < phases[j].Phase
+		}
+		return phases[i].Id < phases[j].Id
+	})
+
+	var allStates []struct {
+		AuditionMasterID int64 `gorm:"column:audition_master_id"`
+		Phase            int32 `gorm:"column:phase"`
+		SkipClearPhase   int32 `gorm:"column:skip_clear_phase"`
+		BestScore        int64 `gorm:"column:best_score"`
+		ProtocolObjectID int64 `gorm:"column:protocol_object_id"`
+	}
+	if err := r.tx.Raw(`
+		SELECT audition_master_id, phase, skip_clear_phase, best_score, protocol_object_id
+		FROM audition_clear_states WHERE user_id = ?`, r.accountID).Scan(&allStates).Error; err != nil {
+		return err
+	}
+
+	var (
+		beforePhase      int32
+		beforeSkipPhase  int32
+		beforeBest       int64
+		protoID          int64
+		clearedPhase1Cnt int
+		clearedPhase2Cnt int
+	)
+	for _, st := range allStates {
+		if st.Phase >= 1 {
+			clearedPhase1Cnt++
+		}
+		if st.Phase >= 2 {
+			clearedPhase2Cnt++
+		}
+		if st.AuditionMasterID == auditionMasterID {
+			if st.Phase > 0 {
+				beforePhase = st.Phase
+			}
+			beforeSkipPhase = st.SkipClearPhase
+			beforeBest = st.BestScore
+			protoID = st.ProtocolObjectID
+		}
+	}
+
+	maxAllowedPhase := int32(1)
+	if clearedPhase2Cnt >= 30 {
+		maxAllowedPhase = 3
+	} else if clearedPhase1Cnt >= 20 {
+		maxAllowedPhase = 2
+	}
+
+	achievedPhase := int32(0)
+	maxPhase := int32(0)
+	for _, p := range phases {
+		ph := int32(p.Phase)
+		if ph > maxPhase {
+			maxPhase = ph
+		}
+		if ph <= maxAllowedPhase && r.effectiveScore >= p.ClearScore {
+			if p.StarActCount == nil || r.input.StarActCount >= *p.StarActCount {
+				if ph > achievedPhase {
+					achievedPhase = ph
+				}
+			}
+		}
+	}
+	afterPhase := beforePhase
+	if achievedPhase > afterPhase {
+		afterPhase = achievedPhase
+	}
+	afterBest := beforeBest
+	if r.effectiveScore > afterBest {
+		afterBest = r.effectiveScore
+	}
+
+	if protoID <= 0 {
+		protoID = s.allocateProtocolID(r.tx)
+	}
+	status := int32(0)
+	var clearedAt *int64
+	if afterPhase >= maxPhase && maxPhase > 0 {
+		status = 1
+		t := r.now
+		clearedAt = &t
+	}
+	if err := r.tx.Exec(`
+		INSERT INTO audition_clear_states (
+			user_id, audition_master_id, phase, skip_clear_phase, best_score, status, cleared_at, updated_at, protocol_object_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (user_id, audition_master_id) DO UPDATE SET
+			phase = GREATEST(audition_clear_states.phase, EXCLUDED.phase),
+			best_score = GREATEST(audition_clear_states.best_score, EXCLUDED.best_score),
+			status = GREATEST(audition_clear_states.status, EXCLUDED.status),
+			cleared_at = COALESCE(audition_clear_states.cleared_at, EXCLUDED.cleared_at),
+			updated_at = EXCLUDED.updated_at,
+			protocol_object_id = CASE WHEN audition_clear_states.protocol_object_id > 0 THEN audition_clear_states.protocol_object_id ELSE EXCLUDED.protocol_object_id END`,
+		r.accountID, auditionMasterID, afterPhase, beforeSkipPhase, afterBest, status, clearedAt, r.now, protoID,
+	).Error; err != nil {
+		return err
+	}
+
+	// Grant phase-clear rewards for newly cleared phases.
+	var rewardGrants []LiveRewardGrant
+	var received []*protocol.ReceivedThing
+	if afterPhase > beforePhase && r.md.AuditionRewardPackageMaster != nil {
+		for _, p := range phases {
+			ph := int32(p.Phase)
+			if ph <= beforePhase || ph > afterPhase || p.AuditionRewardPackageMasterId <= 0 {
+				continue
+			}
+			pkg, ok := r.md.AuditionRewardPackageMaster.Find(p.AuditionRewardPackageMasterId)
+			if !ok {
+				continue
+			}
+			for _, rt := range pkg.Rewards {
+				if rt == nil || rt.ThingQuantity <= 0 {
+					continue
+				}
+				rewardGrants = append(rewardGrants, LiveRewardGrant{
+					Type:     rt.ThingType,
+					MasterID: rt.ThingId,
+					Quantity: rt.ThingQuantity,
+				})
+				thingID := rt.ThingId
+				received = append(received, &protocol.ReceivedThing{
+					Type:     rt.ThingType,
+					Id:       &thingID,
+					Quantity: rt.ThingQuantity,
+				})
+			}
+		}
+	}
+	if len(rewardGrants) > 0 {
+		grantUpdates, profChanged, err := s.GrantLiveRewards(r.tx, r.accountID, rewardGrants, r.md, r.now)
+		if err != nil {
+			return err
+		}
+		if profChanged {
+			r.profileChanged = true
+		}
+		for i, u := range grantUpdates {
+			r.addUpdate(fmt.Sprintf("auditionReward:%d", i), u)
+		}
+	}
+
+	var partyID int64
+	_ = r.tx.Raw(`SELECT COALESCE(MAX(protocol_object_id), 0) FROM audition_clear_party_snapshots WHERE user_id = ? AND audition_master_id = ?`, r.accountID, auditionMasterID).Row().Scan(&partyID)
+
+	idCopy := auditionMasterID
+	r.result.AuditionMasterId = &idCopy
+	r.result.AuditionBeforePhase = uint8(beforePhase)
+	r.result.AuditionAfterPhase = uint8(afterPhase)
+	if received == nil {
+		received = []*protocol.ReceivedThing{}
+	}
+	r.result.AuditionRewards = received
+	r.addUpdate(fmt.Sprintf("auditionClear:%d", auditionMasterID), protocol.IDataObjectUnion{
+		Value: &protocol.AuditionClear{
+			Id:                   protoID,
+			AuditionMasterId:     auditionMasterID,
+			ClearPhase:           uint8(afterPhase),
+			AuditionClearPartyId: partyID,
+			UserId:               strconv.FormatInt(r.userID, 10),
+			SkipClearPhase:       uint8(beforeSkipPhase),
+		},
+	})
+	return nil
 }
