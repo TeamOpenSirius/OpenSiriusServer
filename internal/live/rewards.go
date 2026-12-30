@@ -4,6 +4,7 @@ package live
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
@@ -544,6 +545,12 @@ func (s *Service) finishLivePhaseThree(r *finishLiveRun) error {
 	var totalAfterVal float64
 	_ = tx.Raw(`SELECT COALESCE(SUM(best_notation_rate), 0) FROM (SELECT best_notation_rate FROM live_stage_states WHERE user_id = ? AND best_notation_rate > 0 ORDER BY best_notation_rate DESC LIMIT ?) t`, accountID, playerRateBestCount).Row().Scan(&totalAfterVal)
 	totalAfter = math.Round(totalAfterVal*100) / 100
+	if totalAfter != totalBefore || profileRow.PlayerRateExact != totalAfter {
+		profileRow.PlayerRateExact = totalAfter
+		profileRow.PlayerRate = int64(math.Floor(totalAfter))
+		profileChanged = true
+		_ = tx.Exec(`UPDATE user_profiles SET player_rate = ?, player_rate_exact = ?, updated_at = ?, revision = revision + 1 WHERE user_id = ?`, profileRow.PlayerRate, profileRow.PlayerRateExact, now, accountID).Error
+	}
 	var achievementRateAverage float64
 	_ = tx.Raw(`SELECT COALESCE(AVG(best_achievement_rate), 0) FROM live_stage_states WHERE user_id = ? AND best_achievement_rate > 0`, accountID).Row().Scan(&achievementRateAverage)
 	if profileChanged || totalAfter != totalBefore {
@@ -592,6 +599,52 @@ func (s *Service) finishLivePhaseThree(r *finishLiveRun) error {
 	result.SpRateUpdateResult = spRateResult
 	result.PosterDropUpPercent = 0
 	result.LiveDropThings = liveDropThings
+	if isLesson && result.LessonResult == nil {
+		var charBaseID int64
+		if sess.ID != "" {
+			var snapText string
+			_ = tx.Raw(`SELECT COALESCE(party_snapshot_json::text, '') FROM live_sessions WHERE id = ?`, sess.ID).Row().Scan(&snapText)
+			if snapText != "" {
+				var snap map[string]struct {
+					CharacterBaseMasterId int64 `json:"CharacterBaseMasterId"`
+				}
+				if json.Unmarshal([]byte(snapText), &snap) == nil {
+					if a1, ok := snap["1"]; ok && a1.CharacterBaseMasterId > 0 {
+						charBaseID = a1.CharacterBaseMasterId
+					}
+				}
+			}
+		}
+		var rankBefore, ptBefore int32
+		if charBaseID > 0 {
+			var linkRow struct {
+				StarRank  int32 `gorm:"column:star_rank"`
+				StarPoint int32 `gorm:"column:star_point"`
+			}
+			_ = tx.Raw(`SELECT COALESCE(star_rank, 1) AS star_rank, COALESCE(star_point, 0) AS star_point FROM character_links WHERE user_id = ? AND character_base_master_id = ? LIMIT 1`, accountID, charBaseID).Scan(&linkRow).Error
+			rankBefore, ptBefore = linkRow.StarRank, linkRow.StarPoint
+		}
+		var prevBest int64
+		_ = tx.Raw(`SELECT COALESCE(MAX(best_score), 0) FROM daily_lesson_states WHERE user_id = ? AND lesson_master_id = ?`, accountID, r.liveMasterID).Row().Scan(&prevBest)
+		afterBest := prevBest
+		if effectiveScore > afterBest {
+			afterBest = effectiveScore
+		}
+		result.LessonResult = &protocol.LessonResult{
+			CharacterBaseMasterId: charBaseID,
+			StarPointResult: &protocol.StarPointResult{
+				RankBefore:        rankBefore,
+				RankAfter:         rankBefore,
+				StarPointBefore:   ptBefore,
+				StarPointAfter:    ptBefore,
+				StarPointAcquired: 0,
+				ReceivedReward:    []*protocol.ReceivedThing{},
+			},
+			HighScoreRewards: []*protocol.ReceivedThing{},
+			HighScoreBefore:  prevBest,
+			HighScoreAfter:   afterBest,
+		}
+	}
 	if result.LeagueResult == nil {
 		result.LeagueResult = &protocol.LeagueResult{}
 	}

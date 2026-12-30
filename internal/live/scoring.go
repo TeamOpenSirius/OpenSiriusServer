@@ -187,13 +187,14 @@ func olivierAchievementStar(level int32, rate float64) int32 {
 		return 0
 	}
 	olivierLevel := int(level - 100)
+	maxAch := int32(olivierLevel*10 + 50)
 	if rate > 101 {
 		rate = 101
 	} else if rate < 0 {
 		rate = 0
 	}
 	if rate >= 100.95 {
-		return maximum
+		return maxAch
 	}
 	for _, row := range olivierAchievementStarRows {
 		if rate >= row.threshold {
@@ -219,8 +220,8 @@ func olivierAchievementStar(level int32, rate float64) int32 {
 	if point < 0 {
 		return 0
 	}
-	if point > maximum {
-		return maximum
+	if point > maxAch {
+		return maxAch
 	}
 	return point
 }
@@ -570,7 +571,7 @@ func (s *Service) finishLivePhaseTwo(r *finishLiveRun) error {
 			}
 			totalSpAfter := totalSpBefore - prevPoint + bestPoint
 			spRateResult = &protocol.SpRateUpdateResult{BestEver: prevPoint, ThisTime: bestPoint, BestEverTotal: totalSpBefore, ThisTimeTotal: totalSpAfter}
-			if previous == nil || bestPoint > prevPoint || prevAch != savedAch || prevAcc != savedAcc || prevLamp != savedLamp {
+			if previous == nil || bestPoint > prevPoint || previous.AchievementStar != savedAch || previous.AccuracyStar != savedAcc || previous.LampStar != savedLamp {
 				spProtoID := int64(0)
 				if previous != nil {
 					spProtoID = previous.ProtocolObjectID
