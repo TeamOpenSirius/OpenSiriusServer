@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/db"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/model"
 	"github.com/TeamOpenSirius/OpenSiriusServer/pkg/protocol"
 	"gorm.io/gorm"
@@ -18,15 +21,193 @@ import (
 
 // GetNotifications returns notifications for the given account.
 func (s *Service) GetNotifications(ctx context.Context, accountID int64) ([]*protocol.NotificationResult, error) {
-	return s.queryNotifications(ctx, &accountID)
+	return s.queryNotifications(ctx, &accountID, false)
 }
 
 // GetAnonymousNotifications returns public/anonymous notifications.
-func (s *Service) GetAnonymousNotifications(ctx context.Context, _ bool) ([]*protocol.NotificationResult, error) {
-	return s.queryNotifications(ctx, nil)
+func (s *Service) GetAnonymousNotifications(ctx context.Context, inTitle bool) ([]*protocol.NotificationResult, error) {
+	return s.queryNotifications(ctx, nil, inTitle)
 }
 
-func (s *Service) queryNotifications(ctx context.Context, accountID *int64) ([]*protocol.NotificationResult, error) {
+type fileNotificationDoc struct {
+	ID            int64           `json:"id"`
+	Title         string          `json:"title"`
+	Body          json.RawMessage `json:"body"`
+	BannerPath    string          `json:"bannerPath"`
+	PostingAt     string          `json:"postingAt"`
+	LastUpdatedAt string          `json:"lastUpdatedAt"`
+	TabCategory   any             `json:"tabCategory"`
+	Category      any             `json:"category"`
+	Order         int32           `json:"order"`
+	Enabled       *bool           `json:"enabled"`
+	ShowInTitle   *bool           `json:"showInTitle"`
+	ShowInHome    *bool           `json:"showInHome"`
+	IsConfirm     bool            `json:"isConfirmation"`
+}
+
+func (s *Service) loadFileNotifications() []fileNotificationDoc {
+	dirs := []string{}
+	if s != nil && s.d != nil && strings.TrimSpace(s.d.Config.Notifications.Directory) != "" {
+		dirs = append(dirs, strings.TrimSpace(s.d.Config.Notifications.Directory))
+	}
+	dirs = append(dirs, filepath.Join("Data", "notifications"), "notifications")
+
+	var dir string
+	for _, d := range dirs {
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			dir = d
+			break
+		}
+	}
+	if dir == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var docs []fileNotificationDoc
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".json") {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		// Strip UTF-8 BOM if present.
+		raw = []byte(strings.TrimPrefix(string(raw), "\uFEFF"))
+		var doc fileNotificationDoc
+		if err := json.Unmarshal(raw, &doc); err != nil || doc.ID <= 0 {
+			continue
+		}
+		if doc.Enabled != nil && !*doc.Enabled {
+			continue
+		}
+		docs = append(docs, doc)
+	}
+	sort.Slice(docs, func(i, j int) bool {
+		if docs[i].Order != docs[j].Order {
+			return docs[i].Order < docs[j].Order
+		}
+		if docs[i].PostingAt != docs[j].PostingAt {
+			return docs[i].PostingAt > docs[j].PostingAt
+		}
+		return docs[i].ID > docs[j].ID
+	})
+	return docs
+}
+
+func parseNotificationTime(raw string) time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Now().UTC()
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC()
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC()
+	}
+	return time.Now().UTC()
+}
+
+func parseNotificationTabCategory(v any) protocol.NotificationTabCategory {
+	switch x := v.(type) {
+	case float64:
+		return protocol.NotificationTabCategory(int32(x))
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "important", "1":
+			return protocol.NotificationTabCategory_Important
+		case "updateinformation", "update", "2":
+			return protocol.NotificationTabCategory_UpdateInformation
+		case "buginformation", "bug", "3":
+			return protocol.NotificationTabCategory_BugInformation
+		}
+	}
+	return protocol.NotificationTabCategory_Important
+}
+
+func parseNotificationCategory(v any) protocol.NotificationCategory {
+	switch x := v.(type) {
+	case float64:
+		return protocol.NotificationCategory(int32(x))
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "notification", "1":
+			return protocol.NotificationCategory_Notification
+		case "update", "2":
+			return protocol.NotificationCategory_Update
+		case "campaign", "3":
+			return protocol.NotificationCategory_Campaign
+		case "event", "4":
+			return protocol.NotificationCategory_Event
+		case "gacha", "5":
+			return protocol.NotificationCategory_Gacha
+		case "bug", "6":
+			return protocol.NotificationCategory_Bug
+		}
+	}
+	return protocol.NotificationCategory_Notification
+}
+
+func parseNotificationBody(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "[]"
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			return s
+		}
+	}
+	return trimmed
+}
+
+func (s *Service) queryNotifications(ctx context.Context, accountID *int64, inTitle bool) ([]*protocol.NotificationResult, error) {
+	seen := map[int64]bool{}
+	out := make([]*protocol.NotificationResult, 0, 16)
+
+	defaultBanner := "Notification/Banner00004"
+	if s != nil && s.d != nil && strings.TrimSpace(s.d.Config.Notifications.DefaultBannerPath) != "" {
+		defaultBanner = strings.TrimSpace(s.d.Config.Notifications.DefaultBannerPath)
+	}
+
+	for _, doc := range s.loadFileNotifications() {
+		if inTitle && doc.ShowInTitle != nil && !*doc.ShowInTitle {
+			continue
+		}
+		if !inTitle && doc.ShowInHome != nil && !*doc.ShowInHome {
+			continue
+		}
+		if seen[doc.ID] {
+			continue
+		}
+		seen[doc.ID] = true
+		banner := strings.TrimSpace(doc.BannerPath)
+		if banner == "" {
+			banner = defaultBanner
+		}
+		postingAt := parseNotificationTime(doc.PostingAt)
+		updatedAt := parseNotificationTime(doc.LastUpdatedAt)
+		if doc.LastUpdatedAt == "" {
+			updatedAt = postingAt
+		}
+		out = append(out, &protocol.NotificationResult{
+			Id:                      doc.ID,
+			BannerPath:              banner,
+			Title:                   doc.Title,
+			PostingAt:               postingAt,
+			LastUpdatedAt:           updatedAt,
+			NotificationTabCategory: parseNotificationTabCategory(doc.TabCategory),
+			NotificationCategory:    parseNotificationCategory(doc.Category),
+			IsConfirmation:          doc.IsConfirm,
+			Order:                   doc.Order,
+		})
+	}
+
 	var rows []struct {
 		ProtocolNotificationID int64   `gorm:"column:protocol_notification_id"`
 		NotificationType       int32   `gorm:"column:notification_type"`
@@ -48,37 +229,38 @@ func (s *Service) queryNotifications(ctx context.Context, accountID *int64) ([]*
 			 FROM notifications WHERE user_id IS NULL ORDER BY created_at DESC LIMIT 100`,
 		).Scan(&rows).Error
 	}
-	if err != nil {
-		return []*protocol.NotificationResult{}, nil
-	}
-
-	out := make([]*protocol.NotificationResult, 0, len(rows))
-	for i, r := range rows {
-		title := ""
-		if r.Title != nil {
-			title = *r.Title
-		}
-		banner := ""
-		if r.PayloadJSON != nil {
-			var meta map[string]any
-			if json.Unmarshal([]byte(*r.PayloadJSON), &meta) == nil {
-				if v, ok := meta["banner_path"].(string); ok {
-					banner = v
+	if err == nil {
+		for i, r := range rows {
+			if seen[r.ProtocolNotificationID] {
+				continue
+			}
+			seen[r.ProtocolNotificationID] = true
+			title := ""
+			if r.Title != nil {
+				title = *r.Title
+			}
+			banner := defaultBanner
+			if r.PayloadJSON != nil {
+				var meta map[string]any
+				if json.Unmarshal([]byte(*r.PayloadJSON), &meta) == nil {
+					if v, ok := meta["banner_path"].(string); ok && v != "" {
+						banner = v
+					}
 				}
 			}
+			t := time.UnixMilli(r.CreatedAt).UTC()
+			out = append(out, &protocol.NotificationResult{
+				Id:                      r.ProtocolNotificationID,
+				BannerPath:              banner,
+				Title:                   title,
+				PostingAt:               t,
+				LastUpdatedAt:           t,
+				NotificationTabCategory: protocol.NotificationTabCategory(r.TabCategory),
+				NotificationCategory:    protocol.NotificationCategory(r.NotificationType),
+				IsConfirmation:          false,
+				Order:                   int32(len(out) + i + 1),
+			})
 		}
-		t := time.UnixMilli(r.CreatedAt).UTC()
-		out = append(out, &protocol.NotificationResult{
-			Id:                      r.ProtocolNotificationID,
-			BannerPath:              banner,
-			Title:                   title,
-			PostingAt:               t,
-			LastUpdatedAt:           t,
-			NotificationTabCategory: protocol.NotificationTabCategory(r.TabCategory),
-			NotificationCategory:    protocol.NotificationCategory(r.NotificationType),
-			IsConfirmation:          false,
-			Order:                   int32(i + 1),
-		})
 	}
 	return out, nil
 }
@@ -87,6 +269,25 @@ func (s *Service) queryNotifications(ctx context.Context, accountID *int64) ([]*
 func (s *Service) GetNotificationContent(ctx context.Context, notificationID int64) (*protocol.NotificationContentResult, error) {
 	if notificationID <= 0 {
 		return nil, nil
+	}
+	for _, doc := range s.loadFileNotifications() {
+		if doc.ID == notificationID {
+			postingAt := parseNotificationTime(doc.PostingAt)
+			updatedAt := parseNotificationTime(doc.LastUpdatedAt)
+			if doc.LastUpdatedAt == "" {
+				updatedAt = postingAt
+			}
+			return &protocol.NotificationContentResult{
+				Id:                      doc.ID,
+				Body:                    parseNotificationBody(doc.Body),
+				Title:                   doc.Title,
+				PostingAt:               postingAt,
+				LastUpdatedAt:           updatedAt,
+				NotificationTabCategory: parseNotificationTabCategory(doc.TabCategory),
+				NotificationCategory:    parseNotificationCategory(doc.Category),
+				BannerPath:              doc.BannerPath,
+			}, nil
+		}
 	}
 	var row struct {
 		ProtocolNotificationID int64   `gorm:"column:protocol_notification_id"`

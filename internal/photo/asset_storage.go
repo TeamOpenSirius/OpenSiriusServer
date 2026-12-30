@@ -328,14 +328,16 @@ func (s *Service) WatchTheaterStory(ctx context.Context, accountID, theaterStory
 	if story == nil {
 		return nil, photoReject(400, "theater_story_master_not_found")
 	}
-	if story.DisplayStartAt.IsZero() || story.DisplayEndAt.IsZero() {
-		return nil, photoReject(400, "theater_story_master_invalid_display_period")
-	}
 	now := s.nowTime()
-	startAt := time.Date(story.DisplayStartAt.Year(), story.DisplayStartAt.Month(), story.DisplayStartAt.Day(), story.DisplayStartAt.Hour(), story.DisplayStartAt.Minute(), story.DisplayStartAt.Second(), story.DisplayStartAt.Nanosecond(), time.UTC)
-	endAt := time.Date(story.DisplayEndAt.Year(), story.DisplayEndAt.Month(), story.DisplayEndAt.Day(), story.DisplayEndAt.Hour(), story.DisplayEndAt.Minute(), story.DisplayEndAt.Second(), story.DisplayEndAt.Nanosecond(), time.UTC)
-	if now.Before(startAt) || !now.Before(endAt) {
-		return nil, photoReject(400, "theater_story_not_available")
+	if !s.Config.Episodes.IsIgnoreDisplayPeriod() {
+		if story.DisplayStartAt.IsZero() || story.DisplayEndAt.IsZero() {
+			return nil, photoReject(400, "theater_story_master_invalid_display_period")
+		}
+		startAt := time.Date(story.DisplayStartAt.Year(), story.DisplayStartAt.Month(), story.DisplayStartAt.Day(), story.DisplayStartAt.Hour(), story.DisplayStartAt.Minute(), story.DisplayStartAt.Second(), story.DisplayStartAt.Nanosecond(), time.UTC)
+		endAt := time.Date(story.DisplayEndAt.Year(), story.DisplayEndAt.Month(), story.DisplayEndAt.Day(), story.DisplayEndAt.Hour(), story.DisplayEndAt.Minute(), story.DisplayEndAt.Second(), story.DisplayEndAt.Nanosecond(), time.UTC)
+		if now.Before(startAt) || !now.Before(endAt) {
+			return nil, photoReject(400, "theater_story_not_available")
+		}
 	}
 	type chapterInfo struct {
 		RequiredID int64

@@ -10,13 +10,14 @@ import (
 // Config holds the core open-source OpenSiriusServer configuration.
 // Downstream deployments can embed this struct alongside their own proprietary fields.
 type Config struct {
-	Server     ServerConfig     `yaml:"server"`
-	Database   DatabaseConfig   `yaml:"database"`
-	Game       GameConfig       `yaml:"game"`
-	Auth       AuthConfig       `yaml:"auth"`
-	MasterData MasterDataConfig `yaml:"masterdata"`
-	Episodes   EpisodesConfig   `yaml:"episodes"`
-	Log        LogConfig        `yaml:"log"`
+	Server        ServerConfig        `yaml:"server"`
+	Database      DatabaseConfig      `yaml:"database"`
+	Game          GameConfig          `yaml:"game"`
+	Auth          AuthConfig          `yaml:"auth"`
+	MasterData    MasterDataConfig    `yaml:"masterdata"`
+	Episodes      EpisodesConfig      `yaml:"episodes"`
+	Notifications NotificationsConfig `yaml:"notifications"`
+	Log           LogConfig           `yaml:"log"`
 }
 
 // AuthConfig configures optional external JWT ticket authentication.
@@ -79,7 +80,21 @@ type MasterDataConfig struct {
 }
 
 type EpisodesConfig struct {
-	IndexPath string `yaml:"index_path"`
+	IndexPath           string `yaml:"index_path"`
+	IgnoreDisplayPeriod *bool  `yaml:"ignore_display_period"`
+}
+
+// IsIgnoreDisplayPeriod reports whether expired episode/story display periods should be allowed.
+func (e EpisodesConfig) IsIgnoreDisplayPeriod() bool {
+	if e.IgnoreDisplayPeriod == nil {
+		return true
+	}
+	return *e.IgnoreDisplayPeriod
+}
+
+type NotificationsConfig struct {
+	Directory         string `yaml:"directory"`
+	DefaultBannerPath string `yaml:"default_banner_path"`
 }
 
 type LogConfig struct {

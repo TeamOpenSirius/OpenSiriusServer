@@ -139,7 +139,7 @@ func (a *App) BuildRouter() *gin.Engine {
 			path = path[:120] + "..."
 		}
 		status := c.Writer.Status()
-		msg := fmt.Sprintf("%s %s %d (%s)", c.Request.Method, path, status, time.Since(start).Round(time.Microsecond))
+		msg := fmt.Sprintf("%s %s %s %d (%s)", realClientIP(c), c.Request.Method, path, status, time.Since(start).Round(time.Microsecond))
 		if len(c.Errors) > 0 {
 			msg += " | " + strings.TrimSpace(c.Errors.String())
 		}
@@ -246,4 +246,22 @@ func (a *App) Run(ctx context.Context) error {
 		rtSrv.GracefulStop()
 	}
 	return runErr
+}
+
+// realClientIP extracts the real client IP behind reverse proxies (Cloudflare / OpenResty).
+func realClientIP(c *gin.Context) string {
+	for _, h := range []string{"CF-Connecting-IP", "True-Client-IP", "X-Real-IP"} {
+		if v := strings.TrimSpace(c.GetHeader(h)); v != "" {
+			return v
+		}
+	}
+	if xff := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); xff != "" {
+		if idx := strings.IndexByte(xff, ','); idx > 0 {
+			xff = strings.TrimSpace(xff[:idx])
+		}
+		if xff != "" {
+			return xff
+		}
+	}
+	return c.ClientIP()
 }

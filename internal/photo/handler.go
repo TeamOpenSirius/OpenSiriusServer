@@ -2,6 +2,7 @@
 package photo
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -88,6 +89,9 @@ func writeBoolFailure(c *gin.Context, statusCode int) {
 }
 
 func writeServiceFailure(c *gin.Context, err error, failurePayload any) {
+	if err != nil {
+		_ = c.Error(err)
+	}
 	httpwire.WriteOKWithStatus(c, PhotoStatusCode(err, http.StatusInternalServerError), failurePayload)
 }
 
@@ -133,7 +137,11 @@ func (h *handler) watchTheaterStory(c *gin.Context) {
 		return
 	}
 	storyID, valid := queryInt64Raw(c, "mTheaterStoryId")
+	if !valid {
+		storyID, valid = queryInt64Raw(c, "theaterStoryMasterId")
+	}
 	if !valid || storyID <= 0 {
+		_ = c.Error(fmt.Errorf("invalid mTheaterStoryId query=%q", c.Request.URL.RawQuery))
 		writeBoolFailure(c, http.StatusBadRequest)
 		return
 	}
