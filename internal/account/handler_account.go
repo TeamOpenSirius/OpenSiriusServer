@@ -63,6 +63,10 @@ func (h *Handler) registerAccountLoginRoutes(r *gin.Engine) {
 
 // registerAccount handles POST /api/Account/Register.
 func (h *Handler) registerAccount(c *gin.Context) {
+	if !h.svc.Config.Game.IsRegistrationEnabled() {
+		httpwire.WriteFault(c, http.StatusForbidden, http.StatusForbidden, "registration disabled")
+		return
+	}
 	payload, err := apiwire.ReadRequest[protocol.RegisterPayload](c)
 	if err != nil {
 		c.Status(http.StatusBadRequest)

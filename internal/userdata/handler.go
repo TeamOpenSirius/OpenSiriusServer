@@ -4,7 +4,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/deps"
 	"github.com/TeamOpenSirius/OpenSiriusServer/internal/httpwire"
@@ -39,6 +42,9 @@ func RegisterRoutes(r *gin.Engine, d *deps.Deps, hooks Hooks) {
 		data.GET("/user", requireAuth, h.GetUser)
 		data.POST("/user", requireAuth, h.GetUser)
 	}
+
+	r.GET("/master-data/production/*filepath", h.ServeMasterDataFile)
+	r.HEAD("/master-data/production/*filepath", h.ServeMasterDataFile)
 
 	home := r.Group("/api/Home")
 	{
@@ -88,6 +94,49 @@ func RegisterRoutes(r *gin.Engine, d *deps.Deps, hooks Hooks) {
 // GetMaster handles GET and POST /api/data/master.
 func (h *Handler) GetMaster(c *gin.Context) {
 	httpwire.WriteOK(c, h.svc.BuildMasterDataManifest(), nil, nil, nil)
+}
+
+// ServeMasterDataFile handles GET and HEAD /master-data/production/*filepath.
+func (h *Handler) ServeMasterDataFile(c *gin.Context) {
+	reqPath := strings.TrimPrefix(c.Param("filepath"), "/")
+	if reqPath == "" || strings.Contains(reqPath, "..") || strings.ContainsRune(reqPath, '\\') {
+		c.Status(http.StatusNotFound)
+		return
+	}
+
+	mdCfg := h.svc.d.Config.MasterData
+	var target string
+
+	if serveDir := strings.TrimSpace(mdCfg.ServeDir); serveDir != "" {
+		rel := strings.TrimPrefix(reqPath, "game-api-v1/")
+		absRoot, err1 := filepath.Abs(serveDir)
+		candidate, err2 := filepath.Abs(filepath.Join(serveDir, filepath.FromSlash(rel)))
+		if err1 == nil && err2 == nil && strings.HasPrefix(candidate, absRoot+string(filepath.Separator)) {
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				target = candidate
+			}
+		}
+	}
+
+	if target == "" {
+		fp := strings.TrimSpace(mdCfg.FilePath)
+		uri := strings.TrimPrefix(strings.TrimSpace(mdCfg.URI), "/")
+		if fp != "" && (reqPath == uri || filepath.Base(reqPath) == filepath.Base(fp)) {
+			if st, err := os.Stat(fp); err == nil && !st.IsDir() {
+				target = fp
+			}
+		}
+	}
+
+	if target == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+
+	base := filepath.Base(target)
+	c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Disposition", "attachment; filename="+base+"; filename*=UTF-8''"+base)
+	http.ServeFile(c.Writer, c.Request, target)
 }
 
 // GetUser handles GET and POST /api/data/user.

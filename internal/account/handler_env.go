@@ -26,40 +26,67 @@ func (h *Handler) registerEnvironmentRoutes(r *gin.Engine) {
 	env := r.Group("/api/Environment")
 	{
 		getEnv := func(c *gin.Context) {
-			apiBase := "http://" + c.Request.Host
-			if c.Request.TLS != nil {
-				apiBase = "https://" + c.Request.Host
+			scheme := "http"
+			if c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https") {
+				scheme = "https"
 			}
+			fallbackBase := scheme + "://" + c.Request.Host
+			g := h.svc.Config.Game
+
+			pick := func(v, def string) string {
+				if s := strings.TrimRight(strings.TrimSpace(v), "/"); s != "" {
+					return s
+				}
+				return def
+			}
+
+			appVer := strings.TrimSpace(g.ApplicationVersion)
+			if appVer == "" {
+				appVer = "2.30.1"
+			}
+			assetVer := strings.TrimSpace(g.AssetVersion)
+			if assetVer == "" {
+				assetVer = "1.96.0"
+			}
+			apiBase := pick(g.APIBaseURL, fallbackBase)
+			maintURL := apiBase + "/api/Maintenance"
+			masterDataURL := pick(g.MasterDataURL, apiBase+"/master-data/production")
+			staticContentURL := pick(g.StaticContentURL, apiBase)
+			assetURL := pick(g.AssetBaseURL, apiBase)
+			photoContentURL := pick(g.PhotoContentURL, apiBase)
+			realtimeURL := pick(g.MultiRealTimeServerURL, apiBase)
+			extPaymentURL := pick(g.ExternalPaymentURL, apiBase)
+
 			result := []any{
-				"2.30.1",
-				"1.96.0",
+				appVer,
+				assetVer,
 				apiBase,
-				apiBase + "/api/Maintenance",
+				maintURL,
 				nil,
+				g.IsMaintenance,
+				masterDataURL,
+				staticContentURL,
+				assetURL,
 				false,
-				apiBase + "/master-data/production",
-				apiBase,
-				apiBase,
-				false,
-				apiBase,
-				apiBase,
-				apiBase,
+				photoContentURL,
+				realtimeURL,
+				extPaymentURL,
 			}
 			if strings.EqualFold(c.Query("format"), "json") {
 				c.JSON(http.StatusOK, gin.H{
-					"applicationVersion":     "2.30.1",
-					"assetVersion":           "1.96.0",
+					"applicationVersion":     appVer,
+					"assetVersion":           assetVer,
 					"apiEndpoint":            apiBase,
-					"maintenanceApiEndpoint": apiBase + "/api/Maintenance",
+					"maintenanceApiEndpoint": maintURL,
 					"newsApiEndpoint":        nil,
-					"isMaintenance":          false,
-					"masterDataUrl":          apiBase + "/master-data/production",
-					"staticContentUrl":       apiBase,
-					"assetUrl":               apiBase,
+					"isMaintenance":          g.IsMaintenance,
+					"masterDataUrl":          masterDataURL,
+					"staticContentUrl":       staticContentURL,
+					"assetUrl":               assetURL,
 					"isAppReview":            false,
-					"photoContentUrl":        apiBase,
-					"multiRealTimeServerUrl": apiBase,
-					"externalPaymentUrl":     apiBase,
+					"photoContentUrl":        photoContentURL,
+					"multiRealTimeServerUrl": realtimeURL,
+					"externalPaymentUrl":     extPaymentURL,
 				})
 				return
 			}
@@ -84,10 +111,19 @@ func (h *Handler) registerMaintenanceRoutes(r *gin.Engine) {
 	maint := r.Group("/api/Maintenance")
 	{
 		getMaint := func(c *gin.Context) {
+			g := h.svc.Config.Game
+			title := strings.TrimSpace(g.MaintenanceTitle)
+			if title == "" {
+				title = "服务器维护中"
+			}
+			msg := strings.TrimSpace(g.MaintenanceMessage)
+			if msg == "" {
+				msg = "服务器正在维护，请稍后再试。"
+			}
 			res := gin.H{
-				"isMaintenance":     false,
-				"title":             "服务器维护中",
-				"message":           "服务器正在维护，请稍后再试。",
+				"isMaintenance":     g.IsMaintenance,
+				"title":             title,
+				"message":           msg,
 				"startAt":           nil,
 				"endAt":             nil,
 				"retryAfterSeconds": 300,

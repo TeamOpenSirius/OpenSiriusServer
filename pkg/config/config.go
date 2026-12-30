@@ -12,6 +12,7 @@ import (
 type Config struct {
 	Server     ServerConfig     `yaml:"server"`
 	Database   DatabaseConfig   `yaml:"database"`
+	Game       GameConfig       `yaml:"game"`
 	MasterData MasterDataConfig `yaml:"masterdata"`
 	Episodes   EpisodesConfig   `yaml:"episodes"`
 	Log        LogConfig        `yaml:"log"`
@@ -27,10 +28,39 @@ type DatabaseConfig struct {
 	DSN string `yaml:"dsn"`
 }
 
+// GameConfig controls public /api/Environment URLs, client version strings,
+// registration gating, and maintenance status.
+type GameConfig struct {
+	ApplicationVersion     string `yaml:"application_version"`
+	AssetVersion           string `yaml:"asset_version"`
+	APIBaseURL             string `yaml:"api_base_url"`
+	AssetBaseURL           string `yaml:"asset_base_url"`
+	StaticContentURL       string `yaml:"static_content_url"`
+	PhotoContentURL        string `yaml:"photo_content_url"`
+	MasterDataURL          string `yaml:"master_data_url"`
+	MultiRealTimeServerURL string `yaml:"multi_realtime_server_url"`
+	ExternalPaymentURL     string `yaml:"external_payment_url"`
+	RegistrationEnabled    *bool  `yaml:"registration_enabled"`
+	IsMaintenance          bool   `yaml:"is_maintenance"`
+	MaintenanceTitle       string `yaml:"maintenance_title"`
+	MaintenanceMessage     string `yaml:"maintenance_message"`
+}
+
+// IsRegistrationEnabled reports whether direct client account registration is allowed.
+// Defaults to true when unset.
+func (g GameConfig) IsRegistrationEnabled() bool {
+	if g.RegistrationEnabled == nil {
+		return true
+	}
+	return *g.RegistrationEnabled
+}
+
 type MasterDataConfig struct {
-	FilePath string `yaml:"file_path"`
-	Version  string `yaml:"version"`
-	URI      string `yaml:"uri"`
+	FilePath         string `yaml:"file_path"`
+	ServeDir         string `yaml:"serve_dir"`
+	Version          string `yaml:"version"`
+	URI              string `yaml:"uri"`
+	PublishTimestamp int64  `yaml:"publish_timestamp"`
 }
 
 type EpisodesConfig struct {
